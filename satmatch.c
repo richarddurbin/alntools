@@ -13,7 +13,7 @@
  *   - satmatch(): main alignment routine
  *
  * HISTORY:
- * Last edited: Oct 27 01:34 2026 (claude)
+ * Last edited: Oct 27 14:29 2026 (claude)
  * Created: Tue Aug 11 08:32:53 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -146,9 +146,10 @@ static int rotatedCost (char *s, int n, char *r, int L, int start, ScoreParams *
   return result ;
 }
 
-static int cyclicCost (Seq *a, Seq *b, ScoreParams *sp, int threshold)
+// cyclicCostRS() with rs on the columns, and if start is given it is set to the column of rs at which the
+// cycle whose cost is returned starts; cyclicCost() puts the longer of a and b on the columns.
+static int cyclicCostRS (Seq *rs, Seq *ss, ScoreParams *sp, int threshold, int *start)
 {
-  Seq *rs = a->len >= b->len ? a : b, *ss = a->len >= b->len ? b : a ;
   char *r = rs->seq, *s = ss->seq ;
   int L = rs->len, n = ss->len ;
   int cost[4][4] ; costTable (sp, cost) ;
@@ -179,13 +180,14 @@ static int cyclicCost (Seq *a, Seq *b, ScoreParams *sp, int threshold)
 	  return rowMin >> 32 ;
 	}
     }
-  int lb = NO_THRESHOLD, ub = NO_THRESHOLD ;
+  int lb = NO_THRESHOLD, ub = NO_THRESHOLD, ubStart = 0 ;
   for (int j = 0 ; j < L ; ++j)
-    { int c = prev[j] >> 32, label = prev[j] & 0xffffffff, start = label % L, wraps = label / L ;
+    { int c = prev[j] >> 32, label = prev[j] & 0xffffffff, st = label % L, wraps = label / L ;
       if (c < lb) lb = c ;
-      if (start == ((j+1 == L) ? 0 : j+1) && wraps == 1 && c < ub) ub = c ; // exactly once round R
+      if (st == ((j+1 == L) ? 0 : j+1) && wraps == 1 && c < ub) { ub = c ; ubStart = st ; } // exactly once round R
     }
   int result = ub ;
+  if (start) *start = ubStart ;
   if (lb > threshold) __atomic_fetch_add (&cyclicStats.lowerBound, 1, __ATOMIC_RELAXED) ;
   else if (ub <= threshold) __atomic_fetch_add (&cyclicStats.upperBound, 1, __ATOMIC_RELAXED) ;
   if (lb <= threshold && ub > threshold) // undecided: align from the starts suggested by the cheapest cells
@@ -206,7 +208,7 @@ static int cyclicCost (Seq *a, Seq *b, ScoreParams *sp, int threshold)
 	      if (t < nTried) continue ;
 	      tried[nTried++] = starts[q] ;
 	      int x = rotatedCost (s, n, r, L, starts[q], sp, threshold) ;
-	      if (x < result) result = x ;
+	      if (x < result) { result = x ; if (start) *start = starts[q] ; }
 	    }
 	}
       if (result <= threshold) __atomic_fetch_add (&cyclicStats.resolved, 1, __ATOMIC_RELAXED) ;
@@ -214,6 +216,9 @@ static int cyclicCost (Seq *a, Seq *b, ScoreParams *sp, int threshold)
   newFree (prev, L, I64) ; newFree (cur, L, I64) ;
   return result ;
 }
+
+static int cyclicCost (Seq *a, Seq *b, ScoreParams *sp, int threshold)
+{ return a->len >= b->len ? cyclicCostRS (a, b, sp, threshold, 0) : cyclicCostRS (b, a, sp, threshold, 0) ; }
 
 Array randomSeqs (int n, int len)
 {
@@ -269,6 +274,20 @@ static int cyclicPairScore (Array aSeq, ScoreParams *sp, int i, int j, int thres
   return min (score1, score2) ;
 }
 
+// the better single-cycle cost of member against other in either orientation of member, with member (at least
+// as long as other) on the columns; sets *orient (1 if member is reverse complemented) and *start, the column of
+// the member, in that orientation, at which the cycle starts, i.e. the base aligned to the start of other
+static int memberPairScore (Array aSeq, ScoreParams *sp, int member, int other, int threshold, int *orient, int *start)
+{
+  Seq *m = arrp(aSeq,member,Seq), *o = arrp(aSeq,other,Seq) ;
+  Seq mRC = *m ; mRC.seq = m->rSeq ;
+  int start1 = 0, start2 = 0 ;
+  int score1 = cyclicCostRS (m, o, sp, threshold, &start1) ;
+  int score2 = cyclicCostRS (&mRC, o, sp, min (threshold, score1), &start2) ;
+  if (score1 <= score2) { *orient = 0 ; *start = start1 ; return score1 ; }
+  *orient = 1 ; *start = start2 ; return score2 ;
+}
+
 static void scorePair (PairJob *pj, int i, int j)
 {
   size_t k = (size_t)i*pj->nSeq + j ;
@@ -306,7 +325,7 @@ static void runThreads (void *(*f)(void*), void *arg, int nThread)
 // with the shorter sequence wrapping round any number of times
 #define UNSCORED (-(1 << 30))
 #define CYCLIC (-2)
-typedef struct { int i, j, threshold, score, offset, level ; } Pair ;
+typedef struct { int i, j, threshold, score, offset, level, member, orient ; } Pair ; // member: see greedyPair()
 
 // the best satscan score of a single-cycle alignment of i and j, from any rotation of the longer but with no
 // multiple copies, in either orientation, using scheme level; a bound at most threshold if it cannot be above
@@ -340,7 +359,9 @@ static void *pairListThread (void *arg)
 	{ Pair *p = &pl->pair[k] ;
 	  if (p->score == UNSCORED)
 	    p->score = p->level >= 0 ? satPairScore (pl->aSeq, p->i, p->j, p->level, p->threshold)
-	      : p->level == CYCLIC ? cyclicPairScore (pl->aSeq, pl->sp, p->i, p->j, p->threshold)
+	      : p->level == CYCLIC ? (p->member >= 0 ? memberPairScore (pl->aSeq, pl->sp, p->member, p->member == p->i ? p->j : p->i,
+								  p->threshold, &p->orient, &p->offset)
+				       : cyclicPairScore (pl->aSeq, pl->sp, p->i, p->j, p->threshold))
 	      : pairScore (pl->aSeq, pl->sp, p->i, p->j, p->threshold, &p->offset) ;
 	}
     }
@@ -358,7 +379,7 @@ static void scorePairs (Array aSeq, ScoreParams *sp, Array aPair, int nThread)
 static inline Pair *addPair (Array aPair, int i, int j, int threshold)
 { Pair *p = arrayp(aPair, arrayMax(aPair), Pair) ;
   if (i < j) { p->i = i ; p->j = j ; } else { p->i = j ; p->j = i ; }
-  p->threshold = threshold ; p->score = UNSCORED ; p->offset = 0 ; p->level = -1 ;
+  p->threshold = threshold ; p->score = UNSCORED ; p->offset = 0 ; p->level = -1 ; p->member = -1 ; p->orient = 0 ;
   return p ;
 }
 
@@ -369,6 +390,7 @@ static I64 nLengthReject = 0 ;
 static void greedyPair (Array aSeq, ScoreParams *sp, Array aPair, int i, int j, int threshold)
 {
   Pair *p = addPair (aPair, i, j, threshold) ;
+  p->member = i ; // i is at least as long as j, so is on the columns, and its start and orientation are kept
   int bound = sp->gap * abs (arrp(aSeq,i,Seq)->len - arrp(aSeq,j,Seq)->len) ;
   if (bound > threshold) { p->score = bound ; ++nLengthReject ; } // not aligned
   else p->level = CYCLIC ;
@@ -388,8 +410,11 @@ static int lengthOrder (const void *a, const void *b)
 // cluster. To use threads, a batch of sequences is scored against all the representatives found before
 // the batch and against all the earlier sequences in the batch, and the batch is then resolved in order,
 // which gives the same clusters as taking the sequences one at a time. These representatives have all
-// been compared with each other already, so linkRepresentatives() uses the ones chosen at the end.
-static int clusterGreedy (Array aSeq, ScoreParams *sp, double threshFac, int nThread, int *cluster)
+// been compared with each other already, so linkRepresentatives() uses the ones chosen at the end. Sets
+// orient[i] and start[i] for each sequence i: its orientation, and the base of it in that orientation aligned to
+// the start of its representative, for building the cluster's consensus.
+static int clusterGreedy (Array aSeq, ScoreParams *sp, double threshFac, int nThread, int *cluster,
+			  int *orient, int *start, int **founder)
 {
   int nSeq = arrayMax(aSeq) ;
   int *order = new (nSeq, int) ;
@@ -413,22 +438,22 @@ static int clusterGreedy (Array aSeq, ScoreParams *sp, double threshFac, int nTh
       for (int k = b0 ; k < b1 ; ++k)
 	{ int i = order[k] ; Seq *s = arrp(aSeq,i,Seq) ;
 	  int threshold = p->threshold ; // the same for all of i's pairs
-	  int best = 1 << 30, bestCluster = 0, bestRep = -1 ;
+	  int best = 1 << 30, bestCluster = 0, bestRep = -1 ; Pair *bestPair = 0 ;
 	  for (int r = 0 ; r < nRep0 ; ++r, ++p)
 	    if (p->score <= threshold && p->score < best)
-	      { best = p->score ; bestCluster = r+1 ; bestRep = arr(aRep,r,int) ; }
+	      { best = p->score ; bestCluster = r+1 ; bestRep = arr(aRep,r,int) ; bestPair = p ; }
 	  for (int k2 = b0 ; k2 < k ; ++k2, ++p) // later clusters, so a tie keeps the earlier one
 	    if (cluster[order[k2]] > nRep0 && arr(aRep,cluster[order[k2]]-1,int) == order[k2]
 		&& p->score <= threshold && p->score < best)
-	      { best = p->score ; bestCluster = cluster[order[k2]] ; bestRep = order[k2] ; }
+	      { best = p->score ; bestCluster = cluster[order[k2]] ; bestRep = order[k2] ; bestPair = p ; }
 	  if (bestCluster)
-	    { cluster[i] = bestCluster ;
+	    { cluster[i] = bestCluster ; orient[i] = bestPair->orient ; start[i] = bestPair->offset ;
 	      printf ("  link cluster %d: %d (%d) to representative %d (%d) score %d thresh %d\n",
 		      bestCluster, i, s->len, bestRep, arrp(aSeq,bestRep,Seq)->len, best, threshold) ;
 	    }
 	  else
 	    { array(aRep, arrayMax(aRep), int) = i ;
-	      cluster[i] = arrayMax(aRep) ;
+	      cluster[i] = arrayMax(aRep) ; orient[i] = 0 ; start[i] = 0 ;
 	      printf ("  new cluster %d: %d (%d)\n", cluster[i], i, s->len) ;
 	    }
 	}
@@ -439,8 +464,503 @@ static int clusterGreedy (Array aSeq, ScoreParams *sp, double threshFac, int nTh
 	   (long long)cyclicStats.upperBound, (long long)cyclicStats.ambiguous, (long long)cyclicStats.resolved) ;
   timeUpdate (stderr) ;
 
+  *founder = new (nCluster+1, int) ; // the representative each cluster started from
+  (*founder)[0] = -1 ;
+  for (int k = 0 ; k < nCluster ; ++k) (*founder)[k+1] = arr(aRep,k,int) ;
   arrayDestroy (aPair) ; arrayDestroy (aRep) ; newFree (order, nSeq, int) ;
   return nCluster ;
+}
+
+/************ cluster consensus ************/
+
+// A consensus is built with affine costs: substitutions as in ScoreParams, and a gap of n bases costs
+// CONS_GAP_OPEN + (n-1) * CONS_GAP_EXTEND.
+#define CONS_GAP_OPEN 5
+#define CONS_GAP_EXTEND 1
+
+// Global alignment of all of a against all of b with these costs, and its path. With a on the rows, the path
+// is written to op[] as 'M' (a base of each), 'A' (a base of a only) or 'B' (a base of b only). A cell has
+// three states, by its last step: 0 'M', 1 'A', 2 'B'. Up to BLOCK rows, the costs are kept a row at a time and,
+// for each cell and state, the state it came from, in 2 bits each, and the path traced back through those.
+// Beyond that, one pass over the rows carries in each cell and state the cost in its upper 32 bits and, in its
+// lower 32, 3*column+state at which its best path crossed the last row that is a multiple of BLOCK; at each
+// such row these are saved, and reset to the cell's own. Tracing these back from the end gives the corners at
+// which the best path crosses each such row, with its state there, and the path within each block of BLOCK
+// rows between corners is found by the first method, starting and ending in those states. Returns the cost,
+// and sets *nOp.
+
+#define BLOCK 1000
+#define INF (1 << 29)
+
+// the best of three costs, as v, and which, as f; the first on ties
+#define BEST3(x0,x1,x2,v,f) { v = (x0) ; f = 0 ; if ((x1) < v) { v = (x1) ; f = 1 ; } if ((x2) < v) { v = (x2) ; f = 2 ; } }
+
+// from (0,0) in state s0 to (na,nb) in state s1, or in the best state if s1 < 0
+static int alignBlock (const char *a, int na, const char *b, int nb, int cost[4][4], int s0, int s1, char *op, int *nOp)
+{
+  const int go = CONS_GAP_OPEN, ge = CONS_GAP_EXTEND ;
+  size_t w = nb + 1 ;
+  U8 *from = new ((na+1)*w, U8) ; // bits 0-1 the state 'M' came from, 2-3 that 'A' came from, 4-5 'B'
+  int *prev = new (3*w, int), *cur = new (3*w, int) ; // [3*j+s] the cost of state s in column j
+  int v, f ;
+  for (int s = 0 ; s < 3 ; ++s) prev[s] = (s == s0) ? 0 : INF ;
+  from[0] = 0 ;
+  for (int j = 1 ; j <= nb ; ++j)
+    { int *l = prev + 3*(j-1), *q = prev + 3*j ;
+      q[0] = q[1] = INF ;
+      BEST3 (l[0]+go, l[1]+go, l[2]+ge, v, f) ; q[2] = v ; from[j] = f << 4 ;
+    }
+  for (int i = 1 ; i <= na ; ++i)
+    { int c = a[i-1] ; U8 *fr = from + i*w ;
+      cur[0] = cur[2] = INF ;
+      BEST3 (prev[0]+go, prev[1]+ge, prev[2]+go, v, f) ; cur[1] = v ; fr[0] = f << 2 ;
+      for (int j = 1 ; j <= nb ; ++j)
+	{ int *d = prev + 3*(j-1), *u = prev + 3*j, *l = cur + 3*(j-1), *q = cur + 3*j, bits ;
+	  BEST3 (d[0], d[1], d[2], v, f) ; q[0] = v + cost[c][(int)b[j-1]] ; bits = f ;
+	  BEST3 (u[0]+go, u[1]+ge, u[2]+go, v, f) ; q[1] = v ; bits |= f << 2 ;
+	  BEST3 (l[0]+go, l[1]+go, l[2]+ge, v, f) ; q[2] = v ; bits |= f << 4 ;
+	  fr[j] = bits ;
+	}
+      int *t = prev ; prev = cur ; cur = t ;
+    }
+  int s = s1 ;
+  if (s < 0) BEST3 (prev[3*nb], prev[3*nb+1], prev[3*nb+2], v, s) ;
+  int result = prev[3*nb+s], k = 0 ;
+  for (int i = na, j = nb ; i > 0 || j > 0 ; ) // trace back, filling op[] from the end
+    { int bits = from[i*w+j] ;
+      if (s == 0) { op[k++] = 'M' ; s = bits & 3 ; --i ; --j ; }
+      else if (s == 1) { op[k++] = 'A' ; s = (bits >> 2) & 3 ; --i ; }
+      else { op[k++] = 'B' ; s = (bits >> 4) & 3 ; --j ; }
+    }
+  for (int x = 0 ; x < k/2 ; ++x) { char t = op[x] ; op[x] = op[k-1-x] ; op[k-1-x] = t ; }
+  *nOp = k ;
+  newFree (from, (na+1)*w, U8) ; newFree (prev, 3*w, int) ; newFree (cur, 3*w, int) ;
+  return result ;
+}
+
+static int alignTrace (const char *a, int na, const char *b, int nb, ScoreParams *sp, char *op, int *nOp)
+{
+  int cost[4][4] ; costTable (sp, cost) ;
+  if (na <= BLOCK) return alignBlock (a, na, b, nb, cost, 0, -1, op, nOp) ;
+  int nBound = (na - 1) / BLOCK ; // the rows BLOCK, 2*BLOCK, ... below na
+  size_t w = nb + 1 ;
+  int *bound = new ((size_t)nBound * 3 * w, int) ; // at each, for each cell and state, 3*column+state at the one before
+  const I64 BIG = (I64)INF << 32, GO = (I64)CONS_GAP_OPEN << 32, GE = (I64)CONS_GAP_EXTEND << 32 ;
+  I64 *prev = new (3*w, I64), *cur = new (3*w, I64), v ;
+  int f ;
+  for (int j = 0 ; j <= nb ; ++j) // row 0: its labels are not used, as the path starts at (0,0)
+    { prev[3*j] = j ? BIG : 0 ; prev[3*j+1] = BIG ;
+      if (j) BEST3 (prev[3*j-3]+GO, prev[3*j-2]+GO, prev[3*j-1]+GE, v, f) else v = BIG ;
+      prev[3*j+2] = v ;
+    }
+  for (int i = 1 ; i <= na ; ++i)
+    { int c = a[i-1] ;
+      cur[0] = cur[2] = BIG ;
+      BEST3 (prev[0]+GO, prev[1]+GE, prev[2]+GO, v, f) ; cur[1] = v ;
+      for (int j = 1 ; j <= nb ; ++j)
+	{ I64 *d = prev + 3*(j-1), *u = prev + 3*j, *l = cur + 3*(j-1), *q = cur + 3*j ;
+	  BEST3 (d[0], d[1], d[2], v, f) ; q[0] = v + ((I64)cost[c][(int)b[j-1]] << 32) ;
+	  BEST3 (u[0]+GO, u[1]+GE, u[2]+GO, v, f) ; q[1] = v ;
+	  BEST3 (l[0]+GO, l[1]+GO, l[2]+GE, v, f) ; q[2] = v ;
+	}
+      if (i % BLOCK == 0 && i < na)
+	{ int *bd = bound + (size_t)(i/BLOCK - 1) * 3 * w ;
+	  for (size_t x = 0 ; x < 3*w ; ++x)
+	    { bd[x] = cur[x] & 0xffffffff ; cur[x] = (cur[x] & ~(I64)0xffffffff) | x ; }
+	}
+      I64 *t = prev ; prev = cur ; cur = t ;
+    }
+  int s ; BEST3 (prev[3*nb], prev[3*nb+1], prev[3*nb+2], v, s) ;
+  int result = v >> 32 ;
+  int *col = new (nBound+2, int), *st = new (nBound+2, int) ; // where and in which state the path crosses each row
+  col[nBound+1] = nb ; st[nBound+1] = s ;
+  int lab = v & 0xffffffff ;
+  col[nBound] = lab / 3 ; st[nBound] = lab % 3 ;
+  for (int q = nBound ; q > 0 ; --q)
+    { lab = bound[(size_t)(q-1) * 3 * w + 3*col[q] + st[q]] ; col[q-1] = lab / 3 ; st[q-1] = lab % 3 ; }
+  col[0] = 0 ; st[0] = 0 ; // the path starts at (0,0)
+  int k = 0 ;
+  for (int q = 0 ; q <= nBound ; ++q) // the blocks between corners, in order
+    { int i0 = q * BLOCK, i1 = (q == nBound) ? na : (q+1) * BLOCK, m ;
+      alignBlock (a + i0, i1 - i0, b + col[q], col[q+1] - col[q], cost, st[q], st[q+1], op + k, &m) ;
+      k += m ;
+    }
+  *nOp = k ;
+  newFree (bound, (size_t)nBound * 3 * w, int) ; newFree (prev, 3*w, I64) ; newFree (cur, 3*w, I64) ;
+  newFree (col, nBound+2, int) ; newFree (st, nBound+2, int) ;
+  return result ;
+}
+
+// The consensus of a cluster: starting from a seed, each member, in its recorded orientation and rotated to
+// start at its recorded start, is aligned globally to the consensus. This gives each member's base at each
+// site of the consensus (or a gap), and the bases it inserts after each site; bases it inserts before the
+// first site are moved to after the last, by moving its start. These make a multiple alignment of the
+// members, once the bases inserted at each site are put in columns: the most frequent inserted string there
+// is taken as a template, and each member's inserted string aligned to it, giving a column for each base of
+// the template (bases not aligned to it stay inserted). Given this alignment, the new consensus is the subset
+// of its columns, and a base for each, for which the members' summed cost, of the alignment the subset
+// induces, is least: with affine gaps this is found exactly by dynamic programming over the columns (the
+// construction of a profile HMM's match states from a multiple alignment), in which the cost of keeping
+// column c after column i depends only on i and c. A column can only be worth keeping if more than
+// CONS_GAP_EXTEND/(CONS_GAP_OPEN+CONS_GAP_EXTEND) of the members have a base in it, so only those are
+// considered, and the previous column kept must be within CONS_WINDOW columns, plus the longest template.
+// The members are then aligned to the new consensus, which can only lower their summed cost, and this
+// repeated until it no longer falls, keeping the consensus with the least. The new consensus starts at the
+// first column kept, so each member's start is moved by the number of its bases before that.
+
+#define MAX_ROUND 20 // the most rounds of building a consensus
+#define CONS_WINDOW 128
+
+typedef struct {
+  Array aSeq ; ScoreParams *sp ;
+  int *mem, nMem ;		// the members
+  int *orient, *start ;	// of each sequence
+  char *cons ; int consLen ;	// the current consensus
+  int *memCost ;		// the cost of each member, by place in mem
+  char **mBuf ;		// each member, oriented and rotated, with bases inserted before site 0 moved to the end
+  int *lead ;			// the number of those bases moved, by which its start moves
+  char *site ;			// consLen per member: its base at each site, 0..3, or 4 if deleted
+  int *insOff, *insLen ;	// consLen per member: the bases it inserts after each site, in mBuf
+  int nThread, next ;
+  pthread_mutex_t lock ;
+} ConsJob ;
+
+static void *consThread (void *arg)
+{
+  ConsJob *cj = (ConsJob*) arg ;
+  int L = cj->consLen, maxLen = 0, maxOp = 0 ; char *buf = 0, *op = 0 ;
+  while (true)
+    { pthread_mutex_lock (&cj->lock) ;
+      int a = cj->next++ ;
+      pthread_mutex_unlock (&cj->lock) ;
+      if (a >= cj->nMem) break ;
+      int i = cj->mem[a] ;
+      Seq *s = arrp(cj->aSeq,i,Seq) ;
+      int n = s->len ;
+      if (n > maxLen) { if (buf) newFree (buf, maxLen, char) ; maxLen = n ; buf = new (maxLen, char) ; }
+      char *src = cj->orient[i] ? s->rSeq : s->seq ;
+      for (int k = 0 ; k < n ; ++k) buf[k] = src[(cj->start[i] + k) % n] ; // rotated to start at its start
+      if (n + L > maxOp) { if (op) newFree (op, maxOp, char) ; maxOp = n + L ; op = new (maxOp, char) ; }
+      int nOp ; // the shorter on the rows
+      bool isMemRow = n <= L ;
+      cj->memCost[a] = isMemRow ? alignTrace (buf, n, cj->cons, L, cj->sp, op, &nOp)
+	                        : alignTrace (cj->cons, L, buf, n, cj->sp, op, &nOp) ;
+      char memOnly = isMemRow ? 'A' : 'B' ;
+      char *site = cj->site + (size_t)a * L ;
+      int *insOff = cj->insOff + (size_t)a * L, *insLen = cj->insLen + (size_t)a * L ;
+      memset (insLen, 0, L * sizeof(int)) ;
+      int j = 0, x = 0, nLead = 0 ; // j the next consensus site, x the next member base
+      for (int k = 0 ; k < nOp ; ++k)
+	if (op[k] == memOnly) // a member base inserted after site j-1
+	  { if (j == 0) ++nLead ;
+	    else { if (!insLen[j-1]) insOff[j-1] = x ; ++insLen[j-1] ; }
+	    ++x ;
+	  }
+	else site[j++] = (op[k] == 'M') ? buf[x++] : 4 ; // aligned, or the site deleted
+      char *mb = new (n, char) ; // rotated on by nLead, so the bases inserted before site 0 come last
+      for (int k = 0 ; k < n ; ++k) mb[k] = buf[(k + nLead) % n] ;
+      for (int k = 0 ; k < L ; ++k) insOff[k] -= nLead ;
+      if (nLead) { if (!insLen[L-1]) insOff[L-1] = n - nLead ; insLen[L-1] += nLead ; }
+      cj->mBuf[a] = mb ; cj->lead[a] = nLead ;
+    }
+  if (buf) newFree (buf, maxLen, char) ;
+  if (op) newFree (op, maxOp, char) ;
+  return 0 ;
+}
+
+// one round: align the members to the consensus, filling in cj; returns the summed cost
+static I64 consAlign (ConsJob *cj)
+{
+  cj->next = 0 ;
+  pthread_mutex_init (&cj->lock, 0) ;
+  runThreads (consThread, cj, cj->nThread) ;
+  pthread_mutex_destroy (&cj->lock) ;
+  I64 sum = 0 ;
+  for (int a = 0 ; a < cj->nMem ; ++a) sum += cj->memCost[a] ;
+  return sum ;
+}
+
+static ConsJob *sortJob ; static int sortSite ; // for insCompare, ordering members by what they insert at a site
+static int insCompare (const void *x, const void *y)
+{ int a = *(const int*)x, b = *(const int*)y, L = sortJob->consLen ;
+  int la = sortJob->insLen[(size_t)a*L + sortSite], lb = sortJob->insLen[(size_t)b*L + sortSite] ;
+  if (la != lb) return la < lb ? -1 : 1 ;
+  return memcmp (sortJob->mBuf[a] + sortJob->insOff[(size_t)a*L + sortSite],
+		 sortJob->mBuf[b] + sortJob->insOff[(size_t)b*L + sortSite], la) ;
+}
+
+// The columns of the members' multiple alignment, appended one at a time
+typedef struct { int nMem, n, max ; char *base ; int *extra ; char *isTemplate ; } Cols ; // base and extra: nMem per column
+static void colAdd (Cols *c, char *base, int *pending, bool isTemplate) // a column of these bases, after the pending inserted bases
+{ if (c->n == c->max)
+    { int m = c->max ? 2*c->max : 64 ;
+      c->base = newResize (c->base, (size_t)c->max * c->nMem, (size_t)m * c->nMem, char) ;
+      c->extra = newResize (c->extra, (size_t)c->max * c->nMem, (size_t)m * c->nMem, int) ;
+      c->isTemplate = newResize (c->isTemplate, c->max, m, char) ;
+      c->max = m ;
+    }
+  c->isTemplate[c->n] = isTemplate ;
+  memcpy (c->base + (size_t)c->n * c->nMem, base, c->nMem) ;
+  memcpy (c->extra + (size_t)c->n * c->nMem, pending, c->nMem * sizeof(int)) ;
+  memset (pending, 0, c->nMem * sizeof(int)) ;
+  ++c->n ;
+}
+
+static inline int insCost (int n) { return n ? CONS_GAP_OPEN + (n-1) * CONS_GAP_EXTEND : 0 ; }
+
+// the number of bases of each member before column first, by which its start moves if the consensus starts there
+static void colShift (ConsJob *cj, Cols *cols, int first, int *shift)
+{ int N = cj->nMem ;
+  for (int a = 0 ; a < N ; ++a)
+    { int x = cj->lead[a] ;
+      for (int c = 0 ; c <= first ; ++c) x += cols->extra[(size_t)c*N + a] + (c < first && cols->base[(size_t)c*N + a] < 4) ;
+      shift[a] = x ;
+    }
+}
+
+// The new consensus from the alignments in cj, as above: returns it, with its length in *len and its cost
+// under the induced alignment in *dpCost, and the number of bases by which each member's start moves in
+// shift[]; or 0 if no column is kept. If some template columns were not kept, or some columns kept that so
+// many members delete that deleting them could be worth it, *e is a trial consensus with the first added and
+// the second left out, of length *eLen, with its shifts in eShift[]; else *e is 0.
+static char *consUpdate (ConsJob *cj, int cost[4][4], int *len, I64 *dpCost, int *shift,
+			 char **e, int *eLen, int *eShift)
+{
+  const int go = CONS_GAP_OPEN, ge = CONS_GAP_EXTEND ;
+  int L = cj->consLen, N = cj->nMem ;
+  Cols cols = { N, 0, 0, 0, 0, 0 } ;
+  int *pending = new0 (N, int) ; // each member's bases since the last column, not in a column
+  char *base = new (N, char) ;
+  int *ins = new (N, int), *rank = new (N, int), maxTemplate = 0 ;
+  char *op = 0 ; int maxOp = 0 ;
+#define WORTH(nBase) ((I64)(nBase) * go > (I64)(N - (nBase)) * ge) // a column can only be worth keeping if so
+  for (int j = 0 ; j < L ; ++j)
+    { int nBase = 0 ;
+      for (int a = 0 ; a < N ; ++a) { base[a] = cj->site[(size_t)a*L + j] ; if (base[a] < 4) ++nBase ; }
+      if (WORTH (nBase)) colAdd (&cols, base, pending, false) ;
+      else for (int a = 0 ; a < N ; ++a) if (base[a] < 4) ++pending[a] ;
+      // the bases inserted after site j
+      int nIns = 0 ;
+      for (int a = 0 ; a < N ; ++a) if (cj->insLen[(size_t)a*L + j]) ins[nIns++] = a ;
+      if (!WORTH (nIns)) // no column of them can be worth keeping
+	{ for (int a = 0 ; a < N ; ++a) pending[a] += cj->insLen[(size_t)a*L + j] ; continue ; }
+      sortJob = cj ; sortSite = j ; // the template is the most frequent, of those the nearest the median length
+      qsort (ins, nIns, sizeof(int), insCompare) ;
+      int medLen = cj->insLen[(size_t)ins[nIns/2]*L + j], tBest = -1, nBest = 0, dBest = 0 ;
+      for (int r = 0 ; r < nIns ; )
+	{ int q = r + 1 ;
+	  while (q < nIns && !insCompare (&ins[r], &ins[q])) ++q ;
+	  int d = abs (cj->insLen[(size_t)ins[r]*L + j] - medLen) ;
+	  if (q - r > nBest || (q - r == nBest && d < dBest)) { tBest = ins[r] ; nBest = q - r ; dBest = d ; }
+	  r = q ;
+	}
+      int tLen = cj->insLen[(size_t)tBest*L + j] ;
+      char *tSeq = cj->mBuf[tBest] + cj->insOff[(size_t)tBest*L + j] ;
+      if (tLen > maxTemplate) maxTemplate = tLen ;
+      // each inserting member's base, or 4, at each template position, and its bases before it not aligned
+      char *tBase = new ((size_t)nIns * tLen, char) ; int *tExtra = new ((size_t)nIns * (tLen+1), int) ;
+      int *nAt = new0 (tLen, int) ;
+      for (int r = 0 ; r < nIns ; ++r)
+	{ int a = ins[r], n = cj->insLen[(size_t)a*L + j], nOp, t = 0, e = 0 ;
+	  char *s = cj->mBuf[a] + cj->insOff[(size_t)a*L + j] ;
+	  rank[a] = r ;
+	  if (n + tLen > maxOp) { if (op) newFree (op, maxOp, char) ; maxOp = n + tLen ; op = new (maxOp, char) ; }
+	  alignTrace (s, n, tSeq, tLen, cj->sp, op, &nOp) ;
+	  for (int k = 0, x = 0 ; k < nOp ; ++k)
+	    if (op[k] == 'A') { ++e ; ++x ; }
+	    else
+	      { tBase[(size_t)r*tLen + t] = (op[k] == 'M') ? s[x++] : 4 ;
+		if (op[k] == 'M') ++nAt[t] ;
+		tExtra[(size_t)r*(tLen+1) + t++] = e ; e = 0 ;
+	      }
+	  tExtra[(size_t)r*(tLen+1) + tLen] = e ;
+	}
+      for (int a = 0 ; a < N ; ++a) if (!cj->insLen[(size_t)a*L + j]) rank[a] = -1 ;
+      for (int t = 0 ; t < tLen ; ++t)
+	{ for (int a = 0 ; a < N ; ++a)
+	    if (rank[a] < 0) base[a] = 4 ;
+	    else { pending[a] += tExtra[(size_t)rank[a]*(tLen+1) + t] ; base[a] = tBase[(size_t)rank[a]*tLen + t] ; }
+	  if (WORTH (nAt[t])) colAdd (&cols, base, pending, true) ;
+	  else for (int a = 0 ; a < N ; ++a) if (base[a] < 4) ++pending[a] ;
+	}
+      for (int a = 0 ; a < N ; ++a) if (rank[a] >= 0) pending[a] += tExtra[(size_t)rank[a]*(tLen+1) + tLen] ;
+      newFree (tBase, (size_t)nIns * tLen, char) ; newFree (tExtra, (size_t)nIns * (tLen+1), int) ;
+      newFree (nAt, tLen, int) ;
+    }
+#undef WORTH
+  int C = cols.n, W = CONS_WINDOW + maxTemplate ;
+  // the best base for each column, and its cost
+  char *cBase = new (C+1, char) ; I64 *cCost = new (C+1, I64) ;
+  char *isGappy = new (C+1, char) ; // so many members delete it that deleting it could be worth it
+  for (int c = 0 ; c < C ; ++c)
+    { int n[5] = {0,0,0,0,0} ;
+      for (int a = 0 ; a < N ; ++a) ++n[(int)cols.base[(size_t)c*N + a]] ;
+      isGappy[c] = (I64)n[4] * go > (I64)(N - n[4]) * ge ;
+      cCost[c] = (I64)1 << 62 ;
+      for (int b = 0 ; b < 4 ; ++b)
+	{ I64 x = 0 ; for (int y = 0 ; y < 4 ; ++y) x += (I64)n[y] * cost[b][y] ;
+	  if (x < cCost[c]) { cCost[c] = x ; cBase[c] = b ; }
+	}
+    }
+  cCost[C] = 0 ;
+  // S[c+1] the least cost with column c kept, the last kept before it back[c+1]; S[0] the start, S[C+1] the end
+  I64 *S = new (C+2, I64) ; int *back = new (C+2, int), *cnt = new (N, int) ;
+  S[0] = 0 ;
+  for (int c = 0 ; c <= C ; ++c)
+    { const char *bc = cols.base + (size_t)c*N ;
+      const int *ec = (c < C) ? cols.extra + (size_t)c*N : pending ;
+      I64 insTot = 0 ;
+      for (int a = 0 ; a < N ; ++a) { cnt[a] = ec[a] ; insTot += insCost (cnt[a]) ; }
+      S[c+1] = (I64)1 << 62 ; back[c+1] = -1 ;
+      for (int i = c-1 ; i >= -1 && i >= c - W ; --i) // i the previous column kept, -1 for none
+	{ if (i < c-1) // column i+1 is no longer kept: its bases, and those before it, are inserted
+	    { const char *bi = cols.base + (size_t)(i+1)*N ; const int *ei = cols.extra + (size_t)(i+1)*N ;
+	      for (int a = 0 ; a < N ; ++a)
+		{ int add = ei[a] + (bi[a] < 4) ;
+		  if (add) { insTot += cnt[a] ? (I64)add * ge : insCost (add) ; cnt[a] += add ; }
+		}
+	    }
+	  if (S[i+1] >= ((I64)1 << 62)) continue ;
+	  I64 x = S[i+1] + insTot + cCost[c] ;
+	  if (c < C) // the members deleting column c
+	    { const char *bi = (i >= 0) ? cols.base + (size_t)i*N : 0 ;
+	      for (int a = 0 ; a < N ; ++a)
+		if (bc[a] == 4) x += (bi && bi[a] == 4 && !cnt[a]) ? ge : go ;
+	    }
+	  if (x < S[c+1]) { S[c+1] = x ; back[c+1] = i ; }
+	}
+    }
+  *dpCost = S[C+1] ;
+  // the columns kept, traced back from the end
+  char *isKept = new0 (C+1, char), *isTrial = new0 (C+1, char) ;
+  int n = 0, nE = 0, first = -1, firstE = -1 ;
+  bool isDiff = false ;
+  for (int c = back[C+1] ; c >= 0 ; c = back[c+1]) isKept[c] = 1 ;
+  for (int c = 0 ; c < C ; ++c) // the trial adds template columns not kept, and leaves out gappy ones kept
+    { isTrial[c] = isKept[c] ? !isGappy[c] : cols.isTemplate[c] ;
+      if (isTrial[c] != isKept[c]) isDiff = true ;
+      if (isKept[c]) { ++n ; if (first < 0) first = c ; }
+      if (isTrial[c]) { ++nE ; if (firstE < 0) firstE = c ; }
+    }
+  char *cons = 0 ; *e = 0 ; *eLen = 0 ;
+  if (n)
+    { cons = new (n, char) ;
+      for (int c = 0, k = 0 ; c < C ; ++c) if (isKept[c]) cons[k++] = cBase[c] ;
+      colShift (cj, &cols, first, shift) ;
+    }
+  if (isDiff && nE)
+    { *e = new (nE, char) ; *eLen = nE ;
+      for (int c = 0, k = 0 ; c < C ; ++c) if (isTrial[c]) (*e)[k++] = cBase[c] ;
+      colShift (cj, &cols, firstE, eShift) ;
+    }
+  newFree (isKept, C+1, char) ; newFree (isTrial, C+1, char) ; newFree (isGappy, C+1, char) ;
+  *len = n ;
+  newFree (S, C+2, I64) ; newFree (back, C+2, int) ; newFree (cnt, N, int) ;
+  newFree (cBase, C+1, char) ; newFree (cCost, C+1, I64) ;
+  if (cols.max)
+    { newFree (cols.base, (size_t)cols.max * N, char) ; newFree (cols.extra, (size_t)cols.max * N, int) ;
+      newFree (cols.isTemplate, cols.max, char) ;
+    }
+  newFree (pending, N, int) ; newFree (base, N, char) ; newFree (ins, N, int) ; newFree (rank, N, int) ;
+  if (op) newFree (op, maxOp, char) ;
+  return cons ;
+}
+
+// The orientation and start of each member against a consensus, by single-cycle alignment with the member on
+// the columns, for members not already aligned to it.
+typedef struct { Array aSeq ; ScoreParams *sp ; Seq *cons ; int *mem, nMem, *orient, *start, next ; pthread_mutex_t lock ; } StartJob ;
+static void *startThread (void *arg)
+{
+  StartJob *sj = (StartJob*) arg ;
+  while (true)
+    { pthread_mutex_lock (&sj->lock) ; int a = sj->next++ ; pthread_mutex_unlock (&sj->lock) ;
+      if (a >= sj->nMem) break ;
+      int i = sj->mem[a] ;
+      Seq *m = arrp(sj->aSeq,i,Seq), mRC = *m ; mRC.seq = m->rSeq ;
+      int s1 = 0, s2 = 0 ;
+      int c1 = cyclicCostRS (m, sj->cons, sj->sp, NO_THRESHOLD - 1, &s1) ;
+      int c2 = cyclicCostRS (&mRC, sj->cons, sj->sp, NO_THRESHOLD - 1, &s2) ;
+      if (c1 <= c2) { sj->orient[i] = 0 ; sj->start[i] = s1 ; } else { sj->orient[i] = 1 ; sj->start[i] = s2 ; }
+    }
+  return 0 ;
+}
+static void consensusStarts (Array aSeq, ScoreParams *sp, int nThread, Seq *cons, int *mem, int nMem, int *orient, int *start)
+{
+  StartJob sj = { aSeq, sp, cons, mem, nMem, orient, start, 0 } ;
+  pthread_mutex_init (&sj.lock, 0) ;
+  runThreads (startThread, &sj, nThread) ;
+  pthread_mutex_destroy (&sj.lock) ;
+}
+
+// Builds the consensus of the members mem[0..nMem-1], starting from cons0, and returns it (length *consLen),
+// setting memCost[a], the cost of each member to it; orient[] and start[] are used, and start[] left as they
+// are against the consensus returned. Each round aligns the members to a consensus and builds the next from
+// that alignment, until the members' summed cost no longer falls. Equally good alignments can scatter a base
+// that most members insert over several sites, so that it is in too few at any one to be kept; aligned to a
+// consensus that has it, they agree; and likewise for a base that most delete. So when the next consensus
+// leaves out some template columns, or keeps columns with many deletions, a round first aligns the members
+// to a trial consensus with those added or left out, and the next is built from that alignment.
+static char *buildConsensus (Array aSeq, ScoreParams *sp, int nThread, int *mem, int nMem, int *orient, int *start,
+			     const char *cons0, int len0, int *consLen, int *memCost, int *nIter)
+{
+  int cost[4][4] ; costTable (sp, cost) ;
+  ConsJob cj = { aSeq, sp, mem, nMem, orient, start, 0, 0, new (nMem, int), new0 (nMem, char*), new (nMem, int) } ;
+  cj.nThread = nThread ;
+  char *x = new (len0, char) ; int xLen = len0 ; // the consensus to align to
+  memcpy (x, cons0, len0) ;
+  char *best = 0 ; int bestLen = 0 ; I64 bestSum = (I64)1 << 62 ;
+  int *bestStart = new (nMem, int), *shift = new (nMem, int), *eShift = new (nMem, int) ;
+  bool isTrial = false ; // x is a trial consensus
+  bool isConverged = false ; // set on every way out of the loop but running out of rounds
+  *nIter = 0 ;
+  while (*nIter < MAX_ROUND)
+    { int L = xLen ;
+      cj.cons = x ; cj.consLen = L ;
+      cj.site = new ((size_t)nMem * L, char) ;
+      cj.insOff = new ((size_t)nMem * L, int) ; cj.insLen = new ((size_t)nMem * L, int) ;
+      I64 sum = consAlign (&cj) ;
+      ++*nIter ;
+      bool isBetter = sum < bestSum ;
+      if (isBetter)
+	{ if (best) newFree (best, bestLen, char) ;
+	  best = x ; bestLen = L ; bestSum = sum ;
+	  memcpy (memCost, cj.memCost, nMem * sizeof(int)) ;
+	  for (int a = 0 ; a < nMem ; ++a) bestStart[a] = start[mem[a]] ;
+	}
+      char *next = 0, *e = 0 ; int n = 0, eLen = 0 ; I64 dpCost = 0 ;
+      if (isBetter || isTrial)
+	{ next = consUpdate (&cj, cost, &n, &dpCost, shift, &e, &eLen, eShift) ;
+	  if (dpCost > sum) fprintf (stderr, "  consensus: induced cost %lld above aligned cost %lld\n", dpCost, sum) ;
+	}
+      for (int a = 0 ; a < nMem ; ++a) newFree (cj.mBuf[a], arrp(aSeq,mem[a],Seq)->len, char) ;
+      newFree (cj.site, (size_t)nMem * L, char) ;
+      newFree (cj.insOff, (size_t)nMem * L, int) ; newFree (cj.insLen, (size_t)nMem * L, int) ;
+      if (x != best) newFree (x, L, char) ;
+      x = 0 ;
+      if (next && e && !isTrial) // align to the trial consensus first
+	{ newFree (next, n, char) ; next = e ; n = eLen ;
+	  memcpy (shift, eShift, nMem * sizeof(int)) ;
+	  isTrial = true ;
+	}
+      else
+	{ if (e) newFree (e, eLen, char) ;
+	  isTrial = false ;
+	}
+      if (!next) { isConverged = true ; break ; } // no better, or nothing kept: keep the best
+      for (int a = 0 ; a < nMem ; ++a)
+	{ int i = mem[a], len = arrp(aSeq,i,Seq)->len ;
+	  start[i] = (start[i] + shift[a]) % len ;
+	}
+      x = next ; xLen = n ;
+    }
+  if (!isConverged)
+    fprintf (stderr, "  consensus of %d members still improving after %d rounds: kept the best, %d bp\n", nMem, MAX_ROUND, bestLen) ;
+  if (x && x != best) newFree (x, xLen, char) ;
+  for (int a = 0 ; a < nMem ; ++a) start[mem[a]] = bestStart[a] ;
+  newFree (cj.memCost, nMem, int) ; newFree (cj.mBuf, nMem, char*) ; newFree (cj.lead, nMem, int) ;
+  newFree (bestStart, nMem, int) ; newFree (shift, nMem, int) ; newFree (eShift, nMem, int) ;
+  *consLen = bestLen ;
+  return best ;
 }
 
 // The representative of each cluster is the member with the lowest total score to all the members,
@@ -512,11 +1032,11 @@ static void chooseRepresentatives (Array aSeq, ScoreParams *sp, int nThread, int
 // longer representative but with no multiple copies of the shorter, with the stricter of the two schemes
 // safe for their compositions, and are linked if the score is above minScore. A pair whose lengths alone
 // show it cannot score above minScore, satCyclicBound(), is not aligned. Representatives safe for no scheme are not linked. Sets isMerged[k] for
-// each cluster k that others are merged into, and returns the number of merges.
-static int linkRepresentatives (Array aSeq, ScoreParams *sp, int minScore, int nThread,
+// each cluster k that others are merged into, and returns the number of merges. The representative of cluster k
+// is rep[k] in aRepSeq, and cluster[] holds the clusters of the nSeq sequences.
+static int linkRepresentatives (Array aRepSeq, int nSeq, ScoreParams *sp, int minScore, int nThread,
 				int *cluster, int nCluster, int *rep, bool *isMerged)
 {
-  int nSeq = arrayMax(aSeq) ;
   Array aK = arrayCreate (nCluster, int) ; // the clusters with members
   bool *isUsed = new0 (nCluster+1, bool) ;
   for (int i = 0 ; i < nSeq ; ++i) if (cluster[i]) isUsed[cluster[i]] = true ;
@@ -529,17 +1049,17 @@ static int linkRepresentatives (Array aSeq, ScoreParams *sp, int minScore, int n
   for (int a = 0 ; a < nK ; ++a)
     for (int b = a+1 ; b < nK ; ++b)
       { int i = rep[arr(aK,a,int)], j = rep[arr(aK,b,int)] ;
-	int li = arrp(aSeq,i,Seq)->level, lj = arrp(aSeq,j,Seq)->level ;
+	int li = arrp(aRepSeq,i,Seq)->level, lj = arrp(aRepSeq,j,Seq)->level ;
 	Pair *p = addPair (aPair, i, j, minScore) ;
 	if (li == MAX_SCHEME || lj == MAX_SCHEME) p->score = minScore ; // not linked, and not aligned
 	else
 	  { int level = li > lj ? li : lj ;
-	    int bound = satCyclicBound (arrp(aSeq,i,Seq)->len, arrp(aSeq,j,Seq)->len, &satScheme[level]) ;
+	    int bound = satCyclicBound (arrp(aRepSeq,i,Seq)->len, arrp(aRepSeq,j,Seq)->len, &satScheme[level]) ;
 	    if (bound <= minScore) { p->score = bound ; ++nBound ; } // can't link: not aligned
 	    else p->level = level ;
 	  }
       }
-  scorePairs (aSeq, sp, aPair, nThread) ;
+  scorePairs (aRepSeq, sp, aPair, nThread) ;
   int *map = new (nCluster+1, int) ; // the cluster each cluster is merged into
   for (int k = 0 ; k <= nCluster ; ++k) map[k] = k ;
   int nMerge = 0 ;
@@ -550,7 +1070,7 @@ static int linkRepresentatives (Array aSeq, ScoreParams *sp, int minScore, int n
 	if (p->score > minScore && map[ka] != map[kb])
 	  { int to = min (map[ka], map[kb]), from = map[ka] + map[kb] - to ;
 	    printf ("  merge cluster %d to %d via representatives %d (%d) and %d (%d) score %d scheme %c minScore %d\n",
-		    from, to, rep[ka], arrp(aSeq,rep[ka],Seq)->len, rep[kb], arrp(aSeq,rep[kb],Seq)->len,
+		    from, to, rep[ka], arrp(aRepSeq,rep[ka],Seq)->len, rep[kb], arrp(aRepSeq,rep[kb],Seq)->len,
 		    p->score, satSchemeChar[p->level], minScore) ;
 	    for (int k = 1 ; k <= nCluster ; ++k) if (map[k] == from) map[k] = to ;
 	    isMerged[to] = true ;
@@ -800,19 +1320,83 @@ int main (int argc, char *argv[])
 	  }
       if (pj.offsetij) newFree (pj.offsetij, (size_t)nSeq*nSeq, int) ;
     }
-  else
-    nCluster = clusterGreedy (aSeq, &scoreParams, threshFac, nThread, cluster) ;
+  int *orient = 0, *start = 0, *founder = 0 ;
+  if (!isAllPairs)
+    { orient = new0 (nSeq, int) ; start = new0 (nSeq, int) ;
+      nCluster = clusterGreedy (aSeq, &scoreParams, threshFac, nThread, cluster, orient, start, &founder) ;
+    }
 
   int *minLen = new (nCluster+1, int), *rep = new (nCluster+1, int) ;
   int *repScore = new0 (nSeq, int) ; // score of each sequence to the representative of its cluster
-  chooseRepresentatives (aSeq, &scoreParams, nThread, cluster, nCluster, 0, scoreij, scoreFile != 0,
-			 threshFac, minLen, rep, repScore) ;
-  if (!isAllPairs) // link the clusters via their representatives, and choose again for merged ones
-    { bool *isMerged = new0 (nCluster+1, bool) ;
-      if (linkRepresentatives (aSeq, &scoreParams, minScore, nThread, cluster, nCluster, rep, isMerged))
-	chooseRepresentatives (aSeq, &scoreParams, nThread, cluster, nCluster, isMerged, 0, false,
-			       threshFac, minLen, rep, repScore) ;
-      newFree (isMerged, nCluster+1, bool) ;
+  Array aRepSeq = arrayCreate (nCluster+1, Seq) ; // the representative of each cluster, by cluster number
+  if (isAllPairs) // representatives are members
+    { chooseRepresentatives (aSeq, &scoreParams, nThread, cluster, nCluster, 0, scoreij, scoreFile != 0,
+			     threshFac, minLen, rep, repScore) ;
+      for (int k = 1 ; k <= nCluster ; ++k) if (rep[k] >= 0) array(aRepSeq, k, Seq) = *arrp(aSeq, rep[k], Seq) ;
+    }
+  else // representatives are consensuses, built from the greedy clusters, which are then linked
+    { Array *mem = new0 (nCluster+1, Array) ;
+      for (int i = 0 ; i < nSeq ; ++i)
+	if (cluster[i]) { if (!mem[cluster[i]]) mem[cluster[i]] = arrayCreate (8, int) ; array(mem[cluster[i]], arrayMax(mem[cluster[i]]), int) = i ; }
+      int *memCost = new (nSeq, int), nIter, totIter = 0 ;
+      for (int k = 1 ; k <= nCluster ; ++k)
+	{ Seq *c = arrayp(aRepSeq, k, Seq) ;
+	  int n = arrayMax(mem[k]), *m = arrp(mem[k],0,int) ;
+	  // the seed is the member from the array with most copies (the founder unless another has more),
+	  // in its recorded orientation and rotation, so that the other members' are still right against it
+	  int s = founder[k] ;
+	  for (int a = 0 ; a < n ; ++a) if (arrayCopies (arrp(aSeq,m[a],Seq)) > arrayCopies (arrp(aSeq,s,Seq))) s = m[a] ;
+	  Seq *f = arrp(aSeq, s, Seq) ;
+	  char *src = orient[s] ? f->rSeq : f->seq, *seed = new (f->len, char) ;
+	  for (int j = 0 ; j < f->len ; ++j) seed[j] = src[(start[s] + j) % f->len] ;
+	  c->seq = buildConsensus (aSeq, &scoreParams, nThread, m, n, orient, start, seed, f->len, &c->len, memCost, &nIter) ;
+	  newFree (seed, f->len, char) ;
+	  totIter += nIter ;
+	  for (int a = 0 ; a < n ; ++a) repScore[m[a]] = memCost[a] ;
+	  c->rSeq = seqRevComp (c->seq, c->len) ; c->level = satSchemeLevel (c->seq, c->len) ; c->name = "consensus" ;
+	  rep[k] = k ;
+	}
+      fprintf (stderr, "consensus of %d greedy clusters: %d rounds of alignment\t", nCluster, totIter) ; timeUpdate (stderr) ;
+      int *before = new (nSeq, int) ; memcpy (before, cluster, nSeq * sizeof(int)) ;
+      bool *isMerged = new0 (nCluster+1, bool) ;
+      if (linkRepresentatives (aRepSeq, nSeq, &scoreParams, minScore, nThread, cluster, nCluster, rep, isMerged))
+	{ int nMerged = 0 ; totIter = 0 ;
+	  for (int k = 1 ; k <= nCluster ; ++k)
+	    { if (!isMerged[k]) continue ;
+	      ++nMerged ;
+	      int big = k ; // the largest of the greedy clusters merged into k: its consensus is the start
+	      for (int q = 1 ; q <= nCluster ; ++q)
+		if (mem[q] && cluster[arr(mem[q],0,int)] == k && arrayMax(mem[q]) > arrayMax(mem[big])) big = q ;
+	      Array aMem = arrayCreate (64, int), aOther = arrayCreate (64, int) ;
+	      for (int i = 0 ; i < nSeq ; ++i)
+		if (cluster[i] == k)
+		  { array(aMem, arrayMax(aMem), int) = i ;
+		    if (before[i] != big) array(aOther, arrayMax(aOther), int) = i ;
+		  }
+	      Seq *c = arrp(aRepSeq, big, Seq) ;
+	      consensusStarts (aSeq, &scoreParams, nThread, c, arrp(aOther,0,int), arrayMax(aOther), orient, start) ;
+	      int n = arrayMax(aMem), *m = arrp(aMem,0,int), len ;
+	      char *cons = buildConsensus (aSeq, &scoreParams, nThread, m, n, orient, start, c->seq, c->len, &len, memCost, &nIter) ;
+	      totIter += nIter ;
+	      for (int a = 0 ; a < n ; ++a) repScore[m[a]] = memCost[a] ;
+	      for (int q = 1 ; q <= nCluster ; ++q) // free the consensuses of the clusters merged into k
+		if (mem[q] && cluster[arr(mem[q],0,int)] == k)
+		  { Seq *x = arrp(aRepSeq, q, Seq) ;
+		    if (x->seq) { newFree (x->seq, x->len, char) ; newFree (x->rSeq, x->len, char) ; x->seq = x->rSeq = 0 ; }
+		  }
+	      Seq *x = arrp(aRepSeq, k, Seq) ;
+	      x->seq = cons ; x->len = len ; x->rSeq = seqRevComp (cons, len) ; x->level = satSchemeLevel (cons, len) ;
+	      arrayDestroy (aMem) ; arrayDestroy (aOther) ;
+	    }
+	  fprintf (stderr, "consensus of %d merged clusters: %d rounds of alignment\t", nMerged, totIter) ; timeUpdate (stderr) ;
+	}
+      for (int k = 0 ; k <= nCluster ; ++k) minLen[k] = 1 << 30 ;
+      for (int i = 0 ; i < nSeq ; ++i)
+	if (cluster[i] && arrp(aSeq,i,Seq)->len < minLen[cluster[i]]) minLen[cluster[i]] = arrp(aSeq,i,Seq)->len ;
+      for (int k = 1 ; k <= nCluster ; ++k) if (mem[k]) arrayDestroy (mem[k]) ;
+      newFree (mem, nCluster+1, Array) ; newFree (memCost, nSeq, int) ; newFree (before, nSeq, int) ;
+      newFree (isMerged, nCluster+1, bool) ; newFree (founder, nCluster+1, int) ;
+      newFree (orient, nSeq, int) ; newFree (start, nSeq, int) ;
     }
   Array *member = new0 (nCluster+1, Array) ; // the members of each cluster, in input order
   for (int i = 0 ; i < nSeq ; ++i)
@@ -834,7 +1418,7 @@ int main (int argc, char *argv[])
     }
   for (int k = 1 ; k <= nCluster ; ++k)
     { if (!member[k]) continue ;
-      Seq *s = arrp(aSeq, rep[k], Seq) ;
+      Seq *s = arrp(aRepSeq, k, Seq) ;
       char id[64] ; sprintf (id, "sat-%d-%d-%d", k, s->len, n50Copies (aSeq, member[k])) ;
       bool isSafe = s->level < MAX_SCHEME ; // else satscan would wall its own arrays off, so it is dropped
       if (!isSafe) { fprintf (stderr, "%s%s", nUnsafe ? " " : "dropped as unsafe for every scheme: ", id) ; ++nUnsafe ; }
@@ -866,6 +1450,12 @@ int main (int argc, char *argv[])
   newFree (member, nCluster+1, Array) ;
   newFree (minLen, nCluster+1, int) ; newFree (rep, nCluster+1, int) ;
   newFree (repScore, nSeq, int) ;
+  if (!isAllPairs) // the consensuses are owned here; with -allPairs they are members'
+    for (int k = 1 ; k <= nCluster ; ++k)
+      { Seq *x = arrp(aRepSeq, k, Seq) ;
+	if (x->seq) { newFree (x->seq, x->len, char) ; newFree (x->rSeq, x->len, char) ; }
+      }
+  arrayDestroy (aRepSeq) ;
   newFree (cluster, nSeq, int) ;
   if (scoreij) newFree (scoreij, (size_t)nSeq*nSeq, int) ;
   if (nUnsafe) fputc ('\n', stderr) ;
