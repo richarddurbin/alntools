@@ -13,7 +13,7 @@
  *   - satmatch(): main alignment routine
  *
  * HISTORY:
- * Last edited: Oct 27 14:29 2026 (claude)
+ * Last edited: Oct 27 15:50 2026 (claude)
  * Created: Tue Aug 11 08:32:53 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -1030,10 +1030,15 @@ static void chooseRepresentatives (Array aSeq, ScoreParams *sp, int nThread, int
 // lower cluster number, so that e.g. subfamilies of a satellite are joined. Pairs are scored as satscan
 // would, more sensitively than by satmatch's costs: a single-cycle alignment, from any rotation of the
 // longer representative but with no multiple copies of the shorter, with the stricter of the two schemes
-// safe for their compositions, and are linked if the score is above minScore. A pair whose lengths alone
-// show it cannot score above minScore, satCyclicBound(), is not aligned. Representatives safe for no scheme are not linked. Sets isMerged[k] for
+// safe for their compositions, and are linked if the score is above minScore. Satscan's gaps are cheap, so
+// that a unit of two or three copies would score well against one copy; to keep clusters to a single copy,
+// a pair whose lengths differ by more than LINK_MAX_DIFF of the longer is not linked. Nor is a pair whose
+// lengths alone show it cannot score above minScore, satCyclicBound(); neither is aligned. Representatives
+// safe for no scheme are not linked. Sets isMerged[k] for
 // each cluster k that others are merged into, and returns the number of merges. The representative of cluster k
 // is rep[k] in aRepSeq, and cluster[] holds the clusters of the nSeq sequences.
+#define LINK_MAX_DIFF 0.2
+
 static int linkRepresentatives (Array aRepSeq, int nSeq, ScoreParams *sp, int minScore, int nThread,
 				int *cluster, int nCluster, int *rep, bool *isMerged)
 {
@@ -1051,7 +1056,10 @@ static int linkRepresentatives (Array aRepSeq, int nSeq, ScoreParams *sp, int mi
       { int i = rep[arr(aK,a,int)], j = rep[arr(aK,b,int)] ;
 	int li = arrp(aRepSeq,i,Seq)->level, lj = arrp(aRepSeq,j,Seq)->level ;
 	Pair *p = addPair (aPair, i, j, minScore) ;
+	int leni = arrp(aRepSeq,i,Seq)->len, lenj = arrp(aRepSeq,j,Seq)->len ;
 	if (li == MAX_SCHEME || lj == MAX_SCHEME) p->score = minScore ; // not linked, and not aligned
+	else if (abs (leni - lenj) > LINK_MAX_DIFF * (leni > lenj ? leni : lenj))
+	  { p->score = minScore ; ++nBound ; } // lengths too different: not linked, and not aligned
 	else
 	  { int level = li > lj ? li : lj ;
 	    int bound = satCyclicBound (arrp(aRepSeq,i,Seq)->len, arrp(aRepSeq,j,Seq)->len, &satScheme[level]) ;
@@ -1142,7 +1150,7 @@ int main (int argc, char *argv[])
     "  picks a representative for each cluster. By default sequences are taken from the shortest, and\n"
     "  each joins the cluster of the representative so far that it matches best, or starts a new one;\n"
     "  then clusters whose representatives score above -minScore against each other, aligned globally with\n"
-    "  satscan's scoring, are merged by single linkage.\n"
+    "  satscan's scoring, are merged by single linkage, if their lengths differ by at most 20%.\n"
     "  Options:\n"
     "    -fa <file_name>         write the representative of each cluster to this fasta file\n"
     "    -1 <file_name>          write the representative of each cluster of more than one sequence to\n"
