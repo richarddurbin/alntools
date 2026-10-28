@@ -240,12 +240,11 @@ static int horlib (int argc, char *argv[], char *argv0)
   for (int r = 0 ; r < nOrder ; ++r)
     { int j = order[r] ; Entry *ej = arrp(aEntry,j,Entry) ;
       if (!aBy[j]) continue ;
-      int best = -1, nShorter = 0 ; I64 bestCover = 0 ; int bestN = 0 ;
+      int best = -1 ; I64 bestCover = 0 ; int bestN = 0 ;
       for (int m = 0 ; m < arrayMax(aBy[j]) ; ++m)
 	{ Cover *c = arrp(aCover, arr(aBy[j],m,int), Cover) ;
 	  Entry *ei = arrp(aEntry,c->i,Entry) ;
 	  if (ei->len > ej->len) continue ; // a longer query can't explain a shorter target
-	  ++nShorter ;
 	  double ratio = (double) ej->len / ei->len ;
 	  int n = (int) (ratio + 0.5) ;
 	  if (n < 2)
@@ -267,7 +266,6 @@ static int horlib (int argc, char *argv[], char *argv0)
 	  fprintf (stderr, "  %s (%d) marked HOR-%d_x_%s (%d), %.2f copies, %lld of %d bp covered\n",
 		   ej->id, ej->len, bestN, ei->id, ei->len, (double) ej->len / ei->len, (long long)bestCover, 3*ej->len) ;
 	}
-      else if (nShorter) fprintf (stderr, "  %s (%d) not marked: no Satellite entry explains it\n", ej->id, ej->len) ;
     }
   fprintf (stderr, "marked %d of %d Satellite entries as multimers\n", nMarked, nSat) ;
 

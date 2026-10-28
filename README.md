@@ -126,7 +126,7 @@ processed 25 target sequences, total length 3117292070 bp
 found 3022409 starts, 1151 matches, total match length 83400667 bp
 (after removing 4 matches ending where a better one of the same query ends)
 (after excluding 64 matches that overlapped a better one, rescanning whose spans found 65)
-cen-171: 1151 matches in 124 clusters (85 of more than one), 83400667 bp, identity 83.7%, copy N50 15457, 64 excluded as overlapping, bases scanned weak 100.0% medium 0.0% strong 0.0%
+cen-171: 1151 matches in 124 clusters, 83400667 bp, identity 83.7%, copy N50 15457, scanned weak 100.0% medium 0.0% strong 0.0%
 user	190.409989	system	0.680524	elapsed 26.840119	alloc_max 3206 MB	max_RSS	3446652928
 > head -3 mHomSap-cen.tsv
 chr1	103897763	103911559	cen-171	7788	9679	+	171,341,512,684,...	w
@@ -138,7 +138,7 @@ chr1	121619161	121788063	cen-171	810	-
 chr1	121790397	121795996	cen-171	823	-
 ```
 
-The progress lines are written to stderr, one for each target sequence as its scan finishes (so not necessarily in file order), giving the number of start windows found, the number of matches reported, their total length, the number of matches excluded because they overlapped a better one, and the wall time for that sequence.  The results are collected, sorted by target in file order and then by start, and written at the end.  At the end there is a line for each unit, in the order of the unit file and with both strands together, giving its number of matches, the number of clusters they form (see below) and how many of those have more than one match, their total length, their mean identity (exact matches over total length), the N50 of the numbers of copies in its matches (the copy number at which the matches taken from the most copies down first include half of all their copies), the number of its matches excluded because they overlapped a better one, and, with the hierarchical scoring, the fraction of its matched bases scanned with each of the weak, medium and strong schemes.
+The progress lines are written to stderr, one for each target sequence as its scan finishes (so not necessarily in file order), giving the number of start windows found, the number of matches reported, their total length, the number of matches excluded because they overlapped a better one, and the wall time for that sequence.  The results are collected, sorted by target in file order and then by start, and written at the end.  At the end there is a line for each unit, in the order of the unit file and with both strands together, giving its number of matches, the number of clusters they form (see below), their total length, their mean identity (exact matches over total length), the N50 of the numbers of copies in its matches (the copy number at which the matches taken from the most copies down first include half of all their copies), and, with the hierarchical scoring, the fraction of its matched bases scanned with each of the weak, medium and strong schemes.
 
 There are three output formats, which can be used together: `-1 <file>` writes a binary ONEcode `.1rep` file, described below, `-tsv <file>` writes tab-separated text, and `-bed <file>` writes BED.  If none of them is given, the cluster and match lines of the `.1rep` format are written to standard output in ascii, without the header, genome skeleton or library that would make them self-contained.  That is handy for a quick look, but for results to keep use `-1`, `-tsv` or `-bed`.
 

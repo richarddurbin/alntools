@@ -150,7 +150,6 @@ typedef struct {		// everything that is private to one scanning thread
   U64    *runCursor ;		// [nQuery] first run that can still matter as the scan moves along
   Array   aSeg[MAX_SCHEME] ;	// scratch Segment lists for dangerLevels()
   Array   aEvent ;		// scratch for dangerLevels()
-  U64    *nExcludedQuery ;	// [nQuery] matches of each query excluded as overlapping, over all targets
   Array   aRunTmp ;		// scratch LevelRun for addWall()
   U64     totExcluded, totRescanned ; // summed over all the targets this worker did
 } Worker ;
@@ -191,7 +190,6 @@ static Worker *workerCreate (ScanParams *scan)
   for (int s = 0 ; s < MAX_SCHEME ; ++s) w->aSeg[s] = arrayCreate (1024, Segment) ;
   w->aEvent = arrayCreate (1024, Event) ;
   w->aRunTmp = arrayCreate (64, LevelRun) ;
-  w->nExcludedQuery = new0 (nQuery, U64) ;
   return w ;
 }
 
@@ -205,7 +203,6 @@ static void workerDestroy (Worker *w, ScanParams *scan)
   for (int s = 0 ; s < MAX_SCHEME ; ++s) arrayDestroy (w->aSeg[s]) ;
   arrayDestroy (w->aEvent) ;
   arrayDestroy (w->aRunTmp) ;
-  newFree (w->nExcludedQuery, nQuery, U64) ;
   arrayDestroy (w->aMatch) ;
   newFree (w, 1, Worker) ;
 }
@@ -738,7 +735,7 @@ static void excludeOverlaps (ScanParams *scan, Worker *w, Job *job, U64 i0, Scan
 	  a[lo] = m ;
 	  continue ;
 	}
-      ++st->nExcluded ; ++w->nExcludedQuery[m->query] ;
+      ++st->nExcluded ;
       for (U64 k = lo ; k < n && a[k]->start < m->bestEnd ; ++k)
 	addWall (w, m->query, a[k]->start, a[k]->bestEnd, scan->nScheme) ;
       U64 from = m->start, to = m->bestEnd ;
@@ -1359,10 +1356,10 @@ int main (int argc, char *argv[])
   // per unit, both strands together: matches, clusters, bases, exact matches, and bases scanned with each scheme
   U64 *uMatch = new0 (nQueryFwd, U64), *uLen = new0 (nQueryFwd, U64), *uCount = new0 (nQueryFwd, U64) ;
   U64 *uScheme = new0 (nQueryFwd*MAX_SCHEME, U64) ;
-  U64 *uCluster = new0 (nQueryFwd, U64), *uMulti = new0 (nQueryFwd, U64) ;
+  U64 *uCluster = new0 (nQueryFwd, U64) ;
   for (U64 c = 0 ; c < arrayMax(aCluster) ; ++c)
     { Cluster *cl = arrp(aCluster, c, Cluster) ;
-      ++uCluster[cl->unit] ; if (cl->n > 1) ++uMulti[cl->unit] ;
+      ++uCluster[cl->unit] ;
     }
   for (U64 i = 0 ; i < arrayMax(aMatch) ; ++i) // whichever outputs were written
     { Match *m = arr(aMatch, i, Match*) ;
@@ -1381,14 +1378,11 @@ int main (int argc, char *argv[])
     fprintf (stderr, "(after excluding %llu matches that overlapped a better one, rescanning whose spans found %llu)\n",
 	     totExcluded, totRescanned) ;
   for (int u = 0 ; u < nQueryFwd ; ++u) // one line per unit, in the order of the unit file
-    { U64 nExcluded = 0 ;
-      for (int t = 0 ; t < nThread ; ++t)
-	nExcluded += worker[t]->nExcludedQuery[u] + worker[t]->nExcludedQuery[u+nQueryFwd] ;
-      fprintf (stderr, "%s: %llu matches in %llu clusters (%llu of more than one), %llu bp, identity %.1f%%, copy N50 %d, %llu excluded as overlapping",
-	       arrp(aQuery, u, Query)->name, uMatch[u], uCluster[u], uMulti[u], uLen[u],
-	       uLen[u] ? 100.0 * uCount[u] / uLen[u] : 0.0, copyN50[u], nExcluded) ;
+    { fprintf (stderr, "%s: %llu matches in %llu clusters, %llu bp, identity %.1f%%, copy N50 %d",
+	       arrp(aQuery, u, Query)->name, uMatch[u], uCluster[u], uLen[u],
+	       uLen[u] ? 100.0 * uCount[u] / uLen[u] : 0.0, copyN50[u]) ;
       if (scan.nScheme > 1 && uLen[u])
-	fprintf (stderr, ", bases scanned weak %.1f%% medium %.1f%% strong %.1f%%",
+	fprintf (stderr, ", scanned weak %.1f%% medium %.1f%% strong %.1f%%",
 		 100.0 * uScheme[u*MAX_SCHEME] / uLen[u], 100.0 * uScheme[u*MAX_SCHEME+1] / uLen[u],
 		 100.0 * uScheme[u*MAX_SCHEME+2] / uLen[u]) ;
       if (!libIndex[u] && (repFileName || !(tsvFile || bedFile))) fprintf (stderr, " [not in the .1rep]") ;
@@ -1396,7 +1390,7 @@ int main (int argc, char *argv[])
     }
   newFree (uMatch, nQueryFwd, U64) ; newFree (uLen, nQueryFwd, U64) ; newFree (uCount, nQueryFwd, U64) ;
   newFree (uScheme, nQueryFwd*MAX_SCHEME, U64) ;
-  newFree (uCluster, nQueryFwd, U64) ; newFree (uMulti, nQueryFwd, U64) ;
+  newFree (uCluster, nQueryFwd, U64) ;
   newFree (copyN50, nQueryFwd, int) ; newFree (libIndex, nQueryFwd, int) ;
   arrayDestroy (aCluster) ; arrayDestroy (aSorted) ;
   timeTotal(stderr) ;
