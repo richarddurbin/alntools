@@ -30,13 +30,14 @@ for (s,i,n,m,pa,pb) in truth:
     if (ca,xa,xa+2*n) not in At: continue
     nA+=1
     if (cb,xb,xb+2*m) not in Bt: nNoB+=1; continue
-    tab[n][1]+=1; mat[n][m]+=1
-    if n!=m: tab[n][0]+=1
+    hi,lo=max(n,m),min(n,m)     # binned by the longer of the pair
+    tab[hi][1]+=1; mat[hi][lo]+=1
+    if n!=m: tab[hi][0]+=1
 print('A found',nA,'of',len(truth),'; A found but B not',nNoB, file=sys.stderr)
 if len(sys.argv) > 1 and sys.argv[1] == '-m':
     for n in sorted(mat):
-        c=mat[n]; lo,hi=min(c),max(c); tot=sum(c.values())
-        print('\t'.join(['%d'%n,'%.1f'%(100*c[n]/tot),'%d'%lo]+['%d'%c[m] for m in range(lo,hi+1)]))
+        c=mat[n]; lo=min(c); nHet=sum(c.values())-c[n]
+        print('\t'.join(['%d'%n,'%d'%nHet]+['%d'%c[m] for m in range(n,lo-1,-1)]))
 else:
     print('units\tnHet\tnTotal\tpctHet')
     for n in sorted(tab): h,t=tab[n]; print('%d\t%d\t%d\t%.1f'%(n,h,t,100*h/t))

@@ -21,10 +21,12 @@ FasTAN finds 95 of the 120 repeats in A exactly. Of these, 91 pair with a B repe
 | `truth.tsv` | one row per repeat: scaffold, index, A units, B units, A start, B start (forward coordinates in the scaffold) |
 | `A-tan.1aln`, `B-tan.1aln` | FasTAN output for A and B |
 | `A-B.1aln` | FastGA alignment of A to B |
+| `A-B-shuf.1aln` | `A-B.1aln` with its alignments in a random order, since microhet must not rely on them being sorted (ALNchain output, for example, is not) |
+| `shuffle-aln.py` | makes `A-B-shuf.1aln`; the commands are in its header |
 | `expected.py` | computes the expected microhet output from `truth.tsv` and the FasTAN records, without using microhet |
 | `expected-table.tsv` | expected output of `microhet A-tan B-tan A-B.1aln` (ground truth) |
 | `expected-matrix.tsv` | expected output of `microhet -m A-tan B-tan A-B.1aln` (ground truth) |
-| `run.sh` | runs `../../microhet` in both modes and diffs against the expected files |
+| `run.sh` | runs `../../microhet` in both modes, and on the unsorted alignments, and diffs against the expected files |
 
 ## Running the test
 
@@ -34,7 +36,7 @@ Build microhet in the top directory, then:
 bash TEST/microhet/run.sh
 ```
 
-It prints `microhet table OK` and `microhet -m matrix OK`, or `FAILED` with a diff, and exits non-zero on failure.
+It prints `microhet table OK`, `microhet -m matrix OK` and `microhet unsorted alignments OK`, or `FAILED` with a diff, and exits non-zero on failure.
 
 ## Regenerating the data
 

@@ -12,4 +12,6 @@ if diff <($M A-tan B-tan A-B.1aln 2>/dev/null) expected-table.tsv ; then echo "m
 else echo "microhet table FAILED" ; status=1 ; fi
 if diff <($M -m A-tan B-tan A-B.1aln 2>/dev/null) expected-matrix.tsv ; then echo "microhet -m matrix OK"
 else echo "microhet -m matrix FAILED" ; status=1 ; fi
+if diff <($M A-tan B-tan A-B-shuf.1aln 2>/dev/null) expected-table.tsv ; then echo "microhet unsorted alignments OK"
+else echo "microhet unsorted alignments FAILED" ; status=1 ; fi
 exit $status

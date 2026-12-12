@@ -5,7 +5,7 @@
  * Description: find microsatellite heterozygosity from A-tan.1aln, B-tan.1aln and A-B.1aln
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 12 21:12 2026 (claude)
+ * Last edited: Dec 12 22:04 2026 (claude)
  * Created: Fri Dec 11 12:31:40 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -15,13 +15,13 @@
 
 static char* usage = "Usage: microhet <options>* <A-tan>[.1aln] <B-tan>[.1aln] <A-B>[.1aln]\n"
   "  Finds exact dinucleotide repeats in <A-tan> and <B-tan> that align in <A-B>\n"
-  "  and scores heterozygosity as a function of repeat length.\n"
+  "  and scores heterozygosity as a function of repeat length, that of the longer of the pair.\n"
   "  Options are:\n"
   "    -k <n>               kmer [2]\n"
   "    -e <x>               max error rate [0.]\n"
   "    -t <n>               tolerance in bp when matching mapped A repeats to B repeats [20]\n"
-  "    -m                   write a matrix of counts by A and B length instead of the het table\n"
-  "                           each row is: A_units hom_percent B_min_units <n for B_min_units onwards>+\n"
+  "    -m                   write a matrix of counts by longer and shorter length instead of the het table\n"
+  "                           each row is: longer_units nHet <n with shorter_units = longer, longer-1, ...>+\n"
   "  Example usage:\n"
   "    FastGA -k -1:A-B A B // NB can be A.fa or A.fa.gz or A.1seq\n"
   "    FasTAN -o A-tan -a A\n"
@@ -89,6 +89,19 @@ typedef struct {
   I64  aFlank[2] ;	// aStart for start, aEnd for end, of that alignment
   bool isConflict[2] ;	// alignments containing this end differ in contig or orientation
 } TanMap ;
+
+// to visit the alignments in order of (a, aStart): n is the alignment's object number for oneGoto()
+typedef struct {
+  I64 a, aStart, n ;
+} AlnIndex ;
+
+static int alnIndexCompare (const void *x, const void *y)
+{
+  AlnIndex *ax = (AlnIndex*)x, *ay = (AlnIndex*)y ;
+  if (ax->a != ay->a) return ax->a < ay->a ? -1 : 1 ;
+  if (ax->aStart != ay->aStart) return ax->aStart < ay->aStart ? -1 : 1 ;
+  return ax->n < ay->n ? -1 : (ax->n > ay->n) ;
+}
 
 #define N_OFFSET_BINS 8
 static int offsetBin[N_OFFSET_BINS] = { 0, 2, 5, 10, 20, 50, 100, INT_MAX } ;
@@ -186,18 +199,40 @@ int main (int argc, char *argv[])
   // Map the ends of the aTan records into B, crudely through the trace points.
   // The two ends are mapped separately, because a length difference in the repeat can break
   // the alignment into two, so that no single alignment spans the repeat.
-  // ofAB is sorted on (a, aStart), so iLow, the lowest aTan record that can have an end in the
-  // current alignment, only moves forwards.
+  // The alignments are visited in order of (a, aStart), so iLow, the lowest aTan record that can
+  // have an end in the current alignment, only moves forwards.
   I64 nTan = arrayMax(aTan) ;
   TanLine *aTan0 = arrp(aTan,0,TanLine) ;
   TanMap *map = new0 (nTan, TanMap) ;
   I64 maxLenA = maxTanLen (aTan) ;
   Array bCumArray = arrayCreate (1024, I64) ;
-  I64 i, iLow = 0, nAln = 0, aPrev = -1, aStartPrev = 0 ;
+  I64 i, iLow = 0 ;
+
+  // ofAB need not be sorted on (a, aStart), e.g. after ALNchain, so first index the alignments
+  // and sort the index; oneGoto() is then only needed when the next alignment in the index is
+  // not the next one in the file
+  Array alnIndex = arrayCreate (4096, AlnIndex) ;
   if (!oneGoto (ofAB, 'A', 1) || !oneReadLine (ofAB))
     die ("failed to find an A line in %s", ofAB->fileName) ;
   while (ofAB->lineType == 'A')
-    { I64 a = oneInt(ofAB,0), aStart = oneInt(ofAB,1), aEnd = oneInt(ofAB,2) ;
+    { AlnIndex *ai = arrayp(alnIndex, arrayMax(alnIndex), AlnIndex) ;
+      ai->a = oneInt(ofAB,0) ; ai->aStart = oneInt(ofAB,1) ;
+      ai->n = arrayMax(alnIndex) ;	// oneGoto() counts objects from 1
+      while (oneReadLine(ofAB) && ofAB->lineType != 'A') ;
+    }
+  arraySort (alnIndex, alnIndexCompare) ;
+  I64 ia, nAln = arrayMax(alnIndex), nGoto = 0, nextN = 0 ; // nextN: number of the A line just read
+  for (ia = 0 ; ia < nAln ; ++ia)
+    { AlnIndex *ai = arrp(alnIndex, ia, AlnIndex) ;
+      I64 nAlnObj = ai->n ;
+      if (nAlnObj != nextN)
+	{ if (!oneGoto (ofAB, 'A', nAlnObj) || !oneReadLine (ofAB))
+	    die ("failed to go to alignment %lld in %s", (long long)nAlnObj, argv[2]) ;
+	  ++nGoto ;
+	}
+      if (ofAB->lineType != 'A' || oneInt(ofAB,0) != ai->a || oneInt(ofAB,1) != ai->aStart)
+	die ("alignment %lld in %s is not where the index says", (long long)nAlnObj, argv[2]) ;
+      I64 a = oneInt(ofAB,0), aStart = oneInt(ofAB,1), aEnd = oneInt(ofAB,2) ;
       I64 b = oneInt(ofAB,3), bStart = oneInt(ofAB,4), bEnd = oneInt(ofAB,5) ;
       bool isRC = false ;
       I64 nt = 0, *t = 0 ;
@@ -205,20 +240,18 @@ int main (int argc, char *argv[])
       while (oneReadLine(ofAB) && ofAB->lineType != 'A')
 	if (ofAB->lineType == 'R') isRC = true ;
 	else if (ofAB->lineType == 'T') { nt = oneLen(ofAB) ; t = oneIntList(ofAB) ; }
+      nextN = (ofAB->lineType == 'A') ? nAlnObj + 1 : 0 ;
 
-      if (a < aPrev || (a == aPrev && aStart < aStartPrev))
-	die ("alignments in %s not sorted on a, aStart at alignment %lld", argv[2], (long long)nAln) ;
-      aPrev = a ; aStartPrev = aStart ;
       if (nt != (aEnd-1)/tSpace - aStart/tSpace + 1)
 	die ("alignment %lld has %lld trace points for a %lld-%lld with spacing %d",
-	     (long long)nAln, (long long)nt, (long long)aStart, (long long)aEnd, tSpace) ;
+	     (long long)nAlnObj, (long long)nt, (long long)aStart, (long long)aEnd, tSpace) ;
       array(bCumArray, nt, I64) = 0 ;	// make sure there is space
       I64 *bCum = arrp(bCumArray,0,I64) ;
       bCum[0] = bStart ;		// in the frame of b, i.e. reverse complemented if isRC
       for (i = 0 ; i < nt ; ++i) bCum[i+1] = bCum[i] + t[i] ;
       if (bCum[nt] != bEnd)
 	die ("trace points for alignment %lld sum to %lld not %lld",
-	     (long long)nAln, (long long)(bCum[nt]-bStart), (long long)(bEnd-bStart)) ;
+	     (long long)nAlnObj, (long long)(bCum[nt]-bStart), (long long)(bEnd-bStart)) ;
       I64 bLen = gdbB->ctgLen[b] ;
 
       while (iLow < nTan && (aTan0[iLow].seq < a ||
@@ -237,14 +270,16 @@ int main (int argc, char *argv[])
 	      m->bCtg[j] = b ;
 	      m->bPos[j] = isRC ? bLen - p : p ;
 	      m->isRC[j] = isRC ;
-	      m->aln[j] = nAln ;
+	      m->aln[j] = nAlnObj ;
 	      m->aFlank[j] = j ? aEnd : aStart ;
 	    }
 	}
-      ++nAln ;
     }
   oneFileClose (ofAB) ;
   arrayDestroy (bCumArray) ;
+  arrayDestroy (alnIndex) ;
+  fprintf (stderr, "read %lld alignments from %s, in order of (a, aStart) with %lld seeks\n",
+	   (long long)nAln, argv[2], (long long)nGoto) ;
 
   // keep the aTan records whose ends each map consistently into B, converting them to B
   // coordinates; under reverse complement the start of A maps to the end in B
@@ -299,7 +334,7 @@ int main (int argc, char *argv[])
     }
 
   Array nHet = arrayCreate (256,int), nHom = arrayCreate (256,int) ;
-  Array nAB = arrayCreate (256,Array) ;	// nAB[aUnits] is an Array of int indexed by bUnits
+  Array nAB = arrayCreate (256,Array) ;	// nAB[longer] is an Array of int indexed by shorter, in units
   I64 offsetHom[N_OFFSET_BINS], offsetHet[N_OFFSET_BINS] ;
   memset (offsetHom, 0, sizeof(offsetHom)) ; memset (offsetHet, 0, sizeof(offsetHet)) ;
   for (i = 0 ; i < n ; ++i)
@@ -313,11 +348,14 @@ int main (int argc, char *argv[])
       if (dEnd < 0) dEnd = -dEnd ;
       I64 d = dStart > dEnd ? dStart : dEnd ;
       int bin = 0 ; while (d > offsetBin[bin]) ++bin ;
-      if (x->score == y->score) { ++array(nHom, x->score, int) ; ++offsetHom[bin] ; }
-      else                      { ++array(nHet, x->score, int) ; ++offsetHet[bin] ; }
-      Array *row = arrayp(nAB, x->score, Array) ;
+      // bin by the longer, since FasTAN's minimum length truncates the shorter
+      int longer  = x->score > y->score ? x->score : y->score ;
+      int shorter = x->score > y->score ? y->score : x->score ;
+      if (longer == shorter) { ++array(nHom, longer, int) ; ++offsetHom[bin] ; }
+      else                   { ++array(nHet, longer, int) ; ++offsetHet[bin] ; }
+      Array *row = arrayp(nAB, longer, Array) ;
       if (!*row) *row = arrayCreate (64, int) ;
-      ++array(*row, y->score, int) ;
+      ++array(*row, shorter, int) ;
     }
   fprintf (stderr, "paired %lld mapped A repeats with B repeats within %d bp; not paired %lld with no"
 	   " B partner, %lld with several, %lld sharing a B partner\n", (long long)nPaired, tolerance,
@@ -325,17 +363,16 @@ int main (int argc, char *argv[])
   reportOffsets ("hom", offsetHom) ;
   reportOffsets ("het", offsetHet) ;
 
-  // finally the table, indexed by the length of the A repeat in units, or the matrix
+  // finally the table, indexed by the length of the longer repeat in units, or the matrix
   if (isMatrix)
     for (i = 0 ; i < arrayMax(nAB) ; ++i)
-      { Array row = arr(nAB, i, Array) ;
+      { Array row = arr(nAB, i, Array) ;	// indexed by shorter <= i, so arrayMax(row) <= i+1
 	if (!row) continue ;
-	I64 j, bMin = 0, total = 0 ;
-	while (!arr(row, bMin, int)) ++bMin ;	// row has at least one count, at arrayMax(row)-1
-	for (j = bMin ; j < arrayMax(row) ; ++j) total += arr(row, j, int) ;
-	int hom = i < arrayMax(row) ? arr(row, i, int) : 0 ;
-	printf ("%lld\t%.1f\t%lld", (long long)i, (100.0*hom)/total, (long long)bMin) ;
-	for (j = bMin ; j < arrayMax(row) ; ++j) printf ("\t%d", arr(row, j, int)) ;
+	I64 j, jMin = 0 ;
+	while (!arr(row, jMin, int)) ++jMin ;	// row has at least one count, at arrayMax(row)-1
+	int het = i < arrayMax(nHet) ? arr(nHet, i, int) : 0 ;
+	printf ("%lld\t%d", (long long)i, het) ;
+	for (j = i ; j >= jMin ; --j) printf ("\t%d", j < arrayMax(row) ? arr(row, j, int) : 0) ;
 	putchar ('\n') ;
       }
   else
