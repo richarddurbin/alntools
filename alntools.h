@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 25 23:41 2026 (claude)
+ * Last edited: Dec 11 13:43 2026 (rd109)
  * Created: Thu Oct 16 02:49:56 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -132,9 +132,8 @@ static int tanLineCompareSeq (const void *a, const void *b)
 Gdb *readGdb (OneFile *of, int k, FILE *report) ;
 // read from either a .1gdb file (set k == 1) or the k'th skeleton within of
 // writes a summary line if report != NULL
-
 void writeGdb (OneFile *of, Gdb *gdb, int k, FILE *report) ;
-
+bool gdbMatch (Gdb *gdb1, Gdb *gdb2) ;
 void gdbDestroy (Gdb *gdb) ;
 void gdbMakeChromosomes (Gdb *gdb) ; // sets chromNames from the sequence names, see gdb.c
 
