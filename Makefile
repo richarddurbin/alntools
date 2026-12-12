@@ -5,7 +5,7 @@ CFLAGS = -O3 -DUTILS_THREADSAFE
 
 LIBS = -lpthread -lz -lm
 
-ALL = tanbed gdbmask svfind taco ONEview tancons satmatch satscan reptools
+ALL = tanbed gdbmask svfind taco ONEview tancons satmatch satscan reptools microhet
 
 DESTDIR = ~/bin
 
@@ -71,6 +71,9 @@ satscan: satscan.o satscore.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
 
 ONEview: ONEview.c ONElib.o
 	$(CC) $(CFLAGS) -o $@ $^
+
+microhet: microhet.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
+	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 ### test
 

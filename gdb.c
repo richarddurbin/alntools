@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 25 23:47 2026 (claude)
+ * Last edited: Dec 12 21:09 2026 (claude)
  * Created: Sun Oct 19 21:45:26 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -175,6 +175,39 @@ void writeGdb (OneFile *of, Gdb *gdb, int k, FILE *report)
     { fprintf (report, "wrote GDB to %s : ", oneFileName(of)) ;
       reportGdb (gdb, report) ;
     }
+}
+
+// true if the two Gdbs have the same sequences and contigs: compares names and lengths, but not
+// file names, chromosome names, base frequencies or masks; maxSeq and maxCtg can legitimately differ,
+// because readGdb() sets them from the whole file. Warns about the first difference found.
+bool gdbMatch (Gdb *gdb1, Gdb *gdb2)
+{
+  int i ;
+  if (gdb1->nSeq != gdb2->nSeq)
+    { warn ("gdbMatch: %d sequences != %d", gdb1->nSeq, gdb2->nSeq) ; return false ; }
+  if (gdb1->nCtg != gdb2->nCtg)
+    { warn ("gdbMatch: %d contigs != %d", gdb1->nCtg, gdb2->nCtg) ; return false ; }
+  for (i = 0 ; i < gdb1->nSeq ; ++i)
+    { if (strcmp (dictName(gdb1->seqDict,i), dictName(gdb2->seqDict,i)))
+	{ warn ("gdbMatch: sequence %d name %s != %s", i,
+		dictName(gdb1->seqDict,i), dictName(gdb2->seqDict,i)) ;
+	  return false ;
+	}
+      if (gdb1->seqLen[i] != gdb2->seqLen[i])
+	{ warn ("gdbMatch: sequence %s length %lld != %lld", dictName(gdb1->seqDict,i),
+		(long long)gdb1->seqLen[i], (long long)gdb2->seqLen[i]) ;
+	  return false ;
+	}
+    }
+  for (i = 0 ; i < gdb1->nCtg ; ++i)
+    if (gdb1->ctgSeq[i] != gdb2->ctgSeq[i] || gdb1->ctgPos[i] != gdb2->ctgPos[i]
+	|| gdb1->ctgLen[i] != gdb2->ctgLen[i])
+      { warn ("gdbMatch: contig %d differs: seq %d pos %lld len %lld != seq %d pos %lld len %lld", i,
+	      gdb1->ctgSeq[i], (long long)gdb1->ctgPos[i], (long long)gdb1->ctgLen[i],
+	      gdb2->ctgSeq[i], (long long)gdb2->ctgPos[i], (long long)gdb2->ctgLen[i]) ;
+	return false ;
+      }
+  return true ;
 }
 
 void gdbDestroy (Gdb *gdb)
