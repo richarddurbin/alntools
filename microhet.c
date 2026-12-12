@@ -5,7 +5,7 @@
  * Description: find microsatellite heterozygosity from A-tan.1aln, B-tan.1aln and A-B.1aln
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 12 22:04 2026 (claude)
+ * Last edited: Dec 12 23:04 2026 (claude)
  * Created: Fri Dec 11 12:31:40 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -24,8 +24,8 @@ static char* usage = "Usage: microhet <options>* <A-tan>[.1aln] <B-tan>[.1aln] <
   "                           each row is: longer_units nHet <n with shorter_units = longer, longer-1, ...>+\n"
   "  Example usage:\n"
   "    FastGA -k -1:A-B A B // NB can be A.fa or A.fa.gz or A.1seq\n"
-  "    FasTAN -o A-tan -a A\n"
-  "    FasTAN -o B-tan -a B\n"
+  "    FasTAN -oA-tan -a A\n"
+  "    FasTAN -oB-tan -a B\n"
   "    microhet A-tan B-tan A-B > A-B.microhet\n" ;
 
 // returns the TanLines with unit k and error rate <= eMax, in contig coordinates: seq is the contig;
