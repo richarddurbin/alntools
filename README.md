@@ -233,11 +233,13 @@ The new library inherits the provenance and references of the old one, with a pr
 measures microsatellite heterozygosity between the two haplotypes A and B of a diploid genome, as a function of repeat length.  It takes the exact tandem repeats of a given unit size (by default dinucleotide repeats such as (CA)n) that [FasTAN](https://github.com/thegenemyers/FASTAN) finds in each haplotype, maps each repeat in A into B through a [FastGA](https://github.com/thegenemyers/FASTGA) alignment of A to B, and pairs it with the repeat in B that it lands on.  A pair is homozygous if the two repeats have the same number of units, and heterozygous otherwise.  Pairs are counted by the length of the longer repeat, since FasTAN does not report repeats below a minimum length, which truncates the shorter ones.  The alignment file need not be sorted, so it can be the output of ALNchain.  Example usage is:
 
 ```
-FastGA -1:A-B A.fa B.fa
-FasTAN -oA-tan -a A.fa
-FasTAN -oB-tan -a B.fa
+FastGA -k -1:A-B A.fa B.fa
+FasTAN -oA-tan -a A
+FasTAN -oB-tan -a B
 microhet A-tan B-tan A-B > A-B.microhet
 ```
+
+FastGA's `-k` keeps the `.1gdb` and `.gix` files it makes for A and B, which FasTAN then uses.
 
 By default the output is a table with a header line and one row per repeat length, in units, giving the number of heterozygous pairs, the total number of pairs and the percentage heterozygous.  With `-m` each row is instead the length of the longer repeat in units, the number of heterozygous pairs, and then the numbers of pairs whose shorter repeat is the same length, one unit shorter, and so on, down to the shortest found.  Counts of repeats that could not be mapped or paired, and of how closely the mapped positions matched the B repeats, are reported on stderr.  There is a small test with known answers in `TEST/microhet`.
 
