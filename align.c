@@ -7,7 +7,7 @@
  *   with Gene's gene_core.h interface replaced by Richard's utils.h
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 13 17:28 2026 (claude)
+ * Last edited: Dec 13 19:17 2026 (claude)
  * Created: Sat Dec 12 15:11:27 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -4571,8 +4571,10 @@ int Print_Reference(FILE *file, Alignment *align, Work_Data *ework,
 /* Print an ASCII representation of the overlap in align between fragments
    a and b to given file.                                                  */
 
-static int numberDigits (I64 num) // RD replaces Number_Digits from gene_core.c: 0 for num < 1
+static int numberDigits (I64 num) // RD replaces Number_Digits from gene_core.c, same behaviour
 { int digits = 0 ;
+  if (num == 0) return 1 ;
+  if (num < 0) { num = -num ; digits = 1 ; } // count the '-' sign
   while (num >= 1) { num /= 10 ; ++digits ; }
   return digits ;
 }
