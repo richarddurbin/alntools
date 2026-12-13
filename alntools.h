@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 13 18:27 2026 (claude)
+ * Last edited: Dec 13 19:41 2026 (claude)
  * Created: Thu Oct 16 02:49:56 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -91,6 +91,9 @@ typedef struct {
   I64   *ctgLen ;	 	// contig lengths
   int   *ctgSeq ;	 	// parent sequence for each contig
   I64   *ctgPos ;	 	// offset in parent of each contig
+  U8    *ctgBases ;		// 2-bit packed contig bases, 0 until gdbLoadSeq() - use gdbCtgPiece()
+  I64   *ctgByteOff ;		// offset of each contig in ctgBases (contigs start on byte boundaries)
+  I64    nCtgBytes ;		// size of ctgBases
 #ifdef GDB_MASK
   I64    maxMask, totMask ;  // max and total length of masks
   int   *ctgMaskCount ;  	// number of masks in each contig
@@ -132,6 +135,19 @@ void gdbDestroy (Gdb *gdb) ;
 void gdbMakeChromosomes (Gdb *gdb) ; // sets chromNames from the sequence names, see gdb.c
 
 OneFile *gdbFile (OneFile *ofAln, int number) ;
+
+// to get the DNA of the contigs: first load it into the Gdb, then extract pieces from it
+void  gdbLoadSeq (Gdb *gdb, char *fileName, char *option) ;
+// fileName opened as given if non-0, else gdb->seqFileName relative to gdb->seqPathName
+// a .1gdb file is followed to the sequence file it references
+// if the file can't be opened, dies, suggesting the option (e.g. "-sa") to give it, if option != 0
+// dies unless sequence names, order and lengths match the Gdb, and all contig bases are acgt
+char *gdbCtgPiece (Gdb *gdb, int ctg, I64 beg, I64 end, bool isRC, char *buf) ;
+// bases [beg,end) of contig ctg as 0..3 (as align.c wants), with a 4 before and after them;
+// if isRC, beg,end are in the reverse complemented contig (as b in an alignment with R set),
+// and that reverse complement is returned
+// buf needs end-beg+2 chars; returns buf+1, the first base; if buf == 0 allocates
+// end-beg+2 chars, which the caller frees with newFree (returnValue-1, end-beg+2, char)
 
 // to build a Gdb from sequences as they are read: create a builder, add each sequence as text
 // (contigs break at any character other than ACGTacgt), then gdbFromBuilder() returns the Gdb and

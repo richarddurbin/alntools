@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 13 18:27 2026 (claude)
+ * Last edited: Dec 13 19:41 2026 (claude)
  * Created: Sun Oct 19 21:45:26 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -216,6 +216,10 @@ void gdbDestroy (Gdb *gdb)
   newFree (gdb->seqLen, gdb->maxSeq, I64) ;
   newFree (gdb->ctgLen, gdb->maxCtg, I64) ;
   newFree (gdb->ctgSeq, gdb->maxCtg, int) ;
+  if (gdb->ctgBases)
+    { newFree (gdb->ctgBases, gdb->nCtgBytes, U8) ;
+      newFree (gdb->ctgByteOff, gdb->nCtg, I64) ;
+    }
   newFree (gdb->ctgPos, gdb->maxCtg, I64) ;
   if (gdb->chromNames)
     { for (int i = 0 ; i < gdb->maxSeq ; ++i)
@@ -230,6 +234,126 @@ void gdbDestroy (Gdb *gdb)
     }
 #endif
   newFree (gdb, 1, Gdb) ;
+}
+
+/************ loading the DNA of the contigs, and extracting pieces of it ************/
+
+static SeqPack *seqPack0 = 0 ; // packs from and unpacks to 0..3; read-only once made
+
+static char *stringCopy (char *s) { return strcpy (new (strlen(s)+1, char), s) ; }
+static void  stringFree (char *s) { newFree (s, strlen(s)+1, char) ; }
+
+static char *pathJoin (char *dir, int dirLen, char *name) // new string; name as is if dir == 0 or absolute
+{
+  if (!dir || !dirLen || *name == '/') return stringCopy (name) ;
+  int size = dirLen + strlen(name) + 2 ;
+  char *path = new (size, char) ;
+  snprintf (path, size, "%.*s/%s", dirLen, dir, name) ;
+  return path ;
+}
+
+static bool hasSuffix (char *s, char *suffix)
+{
+  int n = strlen(s), m = strlen(suffix) ;
+  return n >= m && !strcmp (s + n - m, suffix) ;
+}
+
+static char *seqFileFromGdbFile (char *gdbFileName) // new string, or 0 if it can't be found
+{
+  OneSchema *schema = oneSchemaCreateFromText (schemaText) ;
+  OneFile *of = oneFileOpenRead (gdbFileName, schema, "gdb", 1) ;
+  oneSchemaDestroy (schema) ;
+  if (!of) return 0 ;
+  char *path = 0 ;
+  for (int i = 0 ; i < oneReferenceCount(of) ; ++i)
+    if (of->reference[i].count == 1) // relative to the directory of the .1gdb unless absolute
+      { char *slash = strrchr (gdbFileName, '/') ;
+	path = pathJoin (gdbFileName, slash ? slash - gdbFileName : 0, of->reference[i].filename) ;
+	break ;
+      }
+  oneFileClose (of) ;
+  return path ;
+}
+
+void gdbLoadSeq (Gdb *gdb, char *fileName, char *option)
+{
+  if (gdb->ctgBases) die ("gdbLoadSeq: sequence already loaded") ;
+  char *path = 0 ;
+  if (fileName) path = stringCopy (fileName) ;
+  else if (gdb->seqFileName)
+    path = pathJoin (gdb->seqPathName, gdb->seqPathName ? strlen(gdb->seqPathName) : 0,
+		     gdb->seqFileName) ;
+  else if (option) die ("gdbLoadSeq: no sequence file is recorded - give one with %s", option) ;
+  else die ("gdbLoadSeq: no sequence file is recorded") ;
+
+  if (hasSuffix (path, ".1gdb"))
+    { char *seqPath = seqFileFromGdbFile (path) ;
+      if (!seqPath)
+	{ if (option)
+	    die ("gdbLoadSeq: can't find the sequence file referenced by %s - give it with %s",
+		 path, option) ;
+	  else die ("gdbLoadSeq: can't find the sequence file referenced by %s", path) ;
+	}
+      stringFree (path) ;
+      path = seqPath ;
+    }
+
+  SeqIO *sio = seqIOopenRead (path, dna2index5Conv, false) ;
+  if (!sio)
+    { if (option) die ("gdbLoadSeq: can't open sequence file %s - give it with %s", path, option) ;
+      else die ("gdbLoadSeq: can't open sequence file %s", path) ;
+    }
+
+  if (!seqPack0) seqPack0 = seqPackCreate (0) ;
+  int c ;
+  gdb->ctgByteOff = new (gdb->nCtg, I64) ;
+  for (c = 0, gdb->nCtgBytes = 0 ; c < gdb->nCtg ; ++c)
+    { gdb->ctgByteOff[c] = gdb->nCtgBytes ;
+      gdb->nCtgBytes += (gdb->ctgLen[c] + 3) / 4 ;
+    }
+  gdb->ctgBases = new (gdb->nCtgBytes, U8) ;
+
+  int s = 0 ;
+  c = 0 ;
+  while (seqIOread (sio))
+    { if (s == gdb->nSeq) die ("gdbLoadSeq: %s has more than the %d sequences in the Gdb", path, gdb->nSeq) ;
+      if (strcmp (sqioId(sio), dictName (gdb->seqDict, s)))
+	die ("gdbLoadSeq: sequence %d in %s is %s, not %s as in the Gdb",
+	     s+1, path, sqioId(sio), dictName (gdb->seqDict, s)) ;
+      if (sio->seqLen != gdb->seqLen[s])
+	die ("gdbLoadSeq: sequence %s in %s has length %lld, not %lld as in the Gdb",
+	     sqioId(sio), path, (long long)sio->seqLen, (long long)gdb->seqLen[s]) ;
+      char *seq = sqioSeq(sio) ;
+      for ( ; c < gdb->nCtg && gdb->ctgSeq[c] == s ; ++c)
+	{ char *x = seq + gdb->ctgPos[c] ;
+	  for (I64 i = 0 ; i < gdb->ctgLen[c] ; ++i)
+	    if (x[i] > 3) // 4 for an ambiguity code: seqPack() would silently make it A
+	      die ("gdbLoadSeq: sequence %s in %s has a non-acgt base at %lld, inside a contig of the Gdb",
+		   sqioId(sio), path, (long long)(gdb->ctgPos[c] + i)) ;
+	  seqPack (seqPack0, x, gdb->ctgBases + gdb->ctgByteOff[c], gdb->ctgLen[c]) ;
+	}
+      ++s ;
+    }
+  if (s < gdb->nSeq) die ("gdbLoadSeq: %s has %d sequences, fewer than the %d in the Gdb",
+			  path, s, gdb->nSeq) ;
+  seqIOclose (sio) ;
+  stringFree (path) ;
+}
+
+char *gdbCtgPiece (Gdb *gdb, int ctg, I64 beg, I64 end, bool isRC, char *buf)
+{
+  if (!gdb->ctgBases) die ("gdbCtgPiece: sequence not loaded - call gdbLoadSeq() first") ;
+  if (ctg < 0 || ctg >= gdb->nCtg) die ("gdbCtgPiece: contig %d out of range [0,%d)", ctg, gdb->nCtg) ;
+  I64 len = gdb->ctgLen[ctg] ;
+  if (beg < 0 || beg > end || end > len)
+    die ("gdbCtgPiece: piece [%lld,%lld) out of range for contig %d of length %lld",
+	 (long long)beg, (long long)end, ctg, (long long)len) ;
+  if (!buf) buf = new (end-beg+2, char) ;
+  buf[0] = 4 ; buf[end-beg+1] = 4 ;
+  U8 *u = gdb->ctgBases + gdb->ctgByteOff[ctg] ;
+  if (isRC) seqUnpackRevComp (seqPack0, u, buf+1, len-end, end-beg) ; // forward [len-end,len-beg)
+  else seqUnpack (seqPack0, u, buf+1, beg, end-beg) ;
+  return buf+1 ;
 }
 
 /************ naming chromosomes from the sequence names ************/
@@ -247,8 +371,6 @@ void gdbDestroy (Gdb *gdb)
 // Otherwise no chromosomes are named. Mitochondria of plants and protists can be longer than MITO_MAX.
 
 #define MITO_MAX 50000
-
-static char *stringCopy (char *s) { char *t = new (strlen(s)+1, char) ; strcpy (t, s) ; return t ; }
 
 static bool isMitoName (char *s)
 { return !strcmp (s, "chrM") || !strcmp (s, "ChrM") || !strcmp (s, "mito") || !strcmp (s, "Mito")
