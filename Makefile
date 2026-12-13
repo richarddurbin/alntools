@@ -43,6 +43,10 @@ alnseq.o: alnseq.h ONElib.h
 
 alncode.o: alncode.h align.h
 
+align.o: align.h $(UTILS_HEADERS)
+
+microhet.o: alntools.h align.h ONElib.h $(UTILS_HEADERS)
+
 ### programs
 
 tanbed: tanbed.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
@@ -72,7 +76,7 @@ satscan: satscan.o satscore.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
 ONEview: ONEview.c ONElib.o
 	$(CC) $(CFLAGS) -o $@ $^
 
-microhet: microhet.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
+microhet: microhet.o align.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 ### test

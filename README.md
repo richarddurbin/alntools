@@ -230,7 +230,7 @@ The new library inherits the provenance and references of the old one, with a pr
 
 ## microhet
 
-measures microsatellite heterozygosity between the two haplotypes A and B of a diploid genome, as a function of repeat length.  It takes the exact tandem repeats of a given unit size (by default dinucleotide repeats such as (CA)n) that [FasTAN](https://github.com/thegenemyers/FASTAN) finds in each haplotype, maps each repeat in A into B through a [FastGA](https://github.com/thegenemyers/FASTGA) alignment of A to B, and pairs it with the repeat in B that it lands on.  A pair is homozygous if the two repeats have the same number of units, and heterozygous otherwise.  Pairs are counted by the length of the longer repeat, since FasTAN does not report repeats below a minimum length, which truncates the shorter ones.  The alignment file need not be sorted, so it can be the output of ALNchain.  Example usage is:
+measures microsatellite heterozygosity between the two haplotypes A and B of a diploid genome, as a function of repeat length.  It takes the exact tandem repeats of a given unit size (by default dinucleotide repeats such as (CA)n) that [FasTAN](https://github.com/thegenemyers/FASTAN) finds in each haplotype, maps each repeat in A into B through a [FastGA](https://github.com/thegenemyers/FASTGA) alignment of A to B, and counts the copies of its unit at the place it lands on in B, down to 2 copies.  The B copies must be the same unit as in A (or a rotation of it, e.g. (AC)n for (CA)n), and must run unbroken across the mapped place; A repeats where they don't are reported on stderr but not counted.  Copies in A are counted the same way, as the longest exact run of the unit, in whole units.  A pair is homozygous if A and B have the same number of units, and heterozygous otherwise.  Pairs are counted by the length of the longer repeat, since FasTAN does not report repeats below a minimum length, so only A repeats above it are seen.  The alignment file need not be sorted, so it can be the output of ALNchain.  Example usage is:
 
 ```
 FastGA -k -1:A-B A.fa B.fa
@@ -241,14 +241,17 @@ microhet A-tan B-tan A-B > A-B.microhet
 
 FastGA's `-k` keeps the `.1gdb` and `.gix` files it makes for A and B, which FasTAN then uses.
 
-By default the output is a table with a header line and one row per repeat length, in units, giving the number of heterozygous pairs, the total number of pairs and the percentage heterozygous.  With `-m` each row is instead the length of the longer repeat in units, the number of heterozygous pairs, and then the numbers of pairs whose shorter repeat is the same length, one unit shorter, and so on, down to the shortest found.  Counts of repeats that could not be mapped or paired, and of how closely the mapped positions matched the B repeats, are reported on stderr.  There is a small test with known answers in `TEST/microhet`.
+The ends of each A repeat are mapped exactly, by realigning the A and B sequences from a trace point before the repeat to one after it.  So microhet reads both sequences, finding them through the references in the FasTAN files (via the `.1gdb` if there is one).  If they have moved, give them with `-sa` and `-sb`.  Reading a 3 Gb haplotype takes about 6 s from `.fa.gz`, or 2.5 s from `.1seq`.
+
+By default the output is a table with a header line and one row per repeat length, in units, giving the number of heterozygous pairs, the total number of pairs and the percentage heterozygous.  With `-m` each row is instead the length of the longer repeat in units, the number of heterozygous pairs, and then the numbers of pairs whose shorter repeat is the same length, one unit shorter, and so on, down to the shortest found.  Counts of repeats that could not be mapped or counted, and of how the B counts compare with the B FasTAN records, are reported on stderr.  There is a small test with known answers in `TEST/microhet`.
 
 | Option | Meaning |
 |---|---|
 | `-k <n>` | unit size of the repeats (default 2) |
 | `-e <x>` | maximum error rate of the repeats, from FasTAN's alignment (default 0, i.e. exact repeats) |
-| `-t <n>` | tolerance in bp when matching a mapped A repeat to a B repeat (default 20) |
 | `-m` | write the matrix of counts by longer and shorter length described above instead of the table |
+| `-sa <file>` | sequence file for A, if not found through the reference in the A FasTAN file: `.fa[.gz]`, `.1seq`, or a `.1gdb` that references it |
+| `-sb <file>` | the same for B |
 
 ## gdbmask
 

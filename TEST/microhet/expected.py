@@ -1,5 +1,5 @@
 # expected microhet output computed from truth.tsv and the sequences, independently of microhet:
-# a repeat counts if FasTAN found it exactly in A, and also in B (else it has no B partner)
+# a repeat counts if FasTAN found it exactly in A, and B has at least 2 copies of it (from the truth)
 #   python3 expected.py      het table       python3 expected.py -m    matrix (microhet -m)
 import re, subprocess, collections, sys
 def seqs(f): return [x.split('\n',1)[1].replace('\n','') for x in open(f).read().split('>')[1:]]
@@ -22,18 +22,18 @@ def conv(base,sc,p):
     for e in g:
         if p>=e: c+=1; off=e
     return c,p-off
-SA,SB=seqs('A.fa'),seqs('B.fa'); bA,bB=toCtg(SA),toCtg(SB)
-At,Bt=tan('A-tan.1aln'),tan('B-tan.1aln')
+SA=seqs('A.fa'); bA=toCtg(SA)
+At=tan('A-tan.1aln')
 tab=collections.defaultdict(lambda:[0,0]); mat=collections.defaultdict(collections.Counter); nA=nNoB=0
 for (s,i,n,m,pa,pb) in truth:
-    ca,xa=conv(bA,s,pa); cb,xb=conv(bB,s,pb)
+    ca,xa=conv(bA,s,pa)
     if (ca,xa,xa+2*n) not in At: continue
     nA+=1
-    if (cb,xb,xb+2*m) not in Bt: nNoB+=1; continue
+    if m < 2: nNoB+=1; continue
     hi,lo=max(n,m),min(n,m)     # binned by the longer of the pair
     tab[hi][1]+=1; mat[hi][lo]+=1
     if n!=m: tab[hi][0]+=1
-print('A found',nA,'of',len(truth),'; A found but B not',nNoB, file=sys.stderr)
+print('A found',nA,'of',len(truth),'; A found but fewer than 2 copies in B',nNoB, file=sys.stderr)
 if len(sys.argv) > 1 and sys.argv[1] == '-m':
     for n in sorted(mat):
         c=mat[n]; lo=min(c); nHet=sum(c.values())-c[n]

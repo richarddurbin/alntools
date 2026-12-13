@@ -5,23 +5,27 @@
  * Description: find microsatellite heterozygosity from A-tan.1aln, B-tan.1aln and A-B.1aln
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 12 23:04 2026 (claude)
+ * Last edited: Dec 13 22:41 2026 (claude)
  * Created: Fri Dec 11 12:31:40 2026 (rd109)
  *-------------------------------------------------------------------
  */
 
 #include "ONElib.h"
 #include "alntools.h"
+#include "align.h"
 
 static char* usage = "Usage: microhet <options>* <A-tan>[.1aln] <B-tan>[.1aln] <A-B>[.1aln]\n"
-  "  Finds exact dinucleotide repeats in <A-tan> and <B-tan> that align in <A-B>\n"
-  "  and scores heterozygosity as a function of repeat length, that of the longer of the pair.\n"
+  "  Maps the exact dinucleotide repeats in <A-tan> into B through <A-B>, counts the copies of\n"
+  "  the same unit there, down to 2, and scores heterozygosity as a function of repeat length,\n"
+  "  that of the longer of the pair.  <B-tan> gives B's scaffolds, and is used for checking.\n"
   "  Options are:\n"
   "    -k <n>               kmer [2]\n"
   "    -e <x>               max error rate [0.]\n"
-  "    -t <n>               tolerance in bp when matching mapped A repeats to B repeats [20]\n"
   "    -m                   write a matrix of counts by longer and shorter length instead of the het table\n"
   "                           each row is: longer_units nHet <n with shorter_units = longer, longer-1, ...>+\n"
+  "    -sa <file>           sequence file for A, if not found through the reference in <A-tan>\n"
+  "    -sb <file>           sequence file for B, if not found through the reference in <B-tan>\n"
+  "                           either can be .fa[.gz], .1seq, or a .1gdb that references the sequence\n"
   "  Example usage:\n"
   "    FastGA -k -1:A-B A B // NB can be A.fa or A.fa.gz or A.1seq\n"
   "    FasTAN -oA-tan -a A\n"
@@ -65,15 +69,136 @@ static I64 maxTanLen (Array a)
   return max ;
 }
 
-// crude map of position x in [aStart,aEnd] into b, by linear interpolation within its trace
-// interval; bCum[i] is the b position at the start of interval i, bCum[nt] the end of the last
-static I64 traceMap (I64 x, I64 aStart, I64 aEnd, int tSpace, I64 *bCum, I64 nt)
+// Exact mapping of the ends of a repeat in A into B: realign the A and B sequences from a trace
+// point before the repeat to one after it, and follow the alignment to the end.  The trace points
+// inside the repeat are ignored, since FastGA's path through them need not keep an indel within
+// the repeat, e.g. it can place part of a large deletion in the flank.
+typedef struct {
+  Gdb       *gdbA, *gdbB ;	// with their sequences loaded by gdbLoadSeq()
+  int        tSpace ;
+  Work_Data *work ;
+  char      *aBuf, *bBuf, *runBuf ;	// for gdbCtgPiece()
+  I64        aBufSize, bBufSize, runBufSize ;
+  I64        nAligned ;		// number of stretches aligned
+} ExactMapper ;
+
+static char *pieceBuf (char **buf, I64 *size, I64 len) // space for a piece of len, with sentinels
 {
-  I64 i = x/tSpace - aStart/tSpace ;
-  if (i >= nt) i = nt-1 ;	// x == aEnd and aEnd is a multiple of tSpace
-  I64 a0 = i ? (aStart/tSpace + i) * tSpace : aStart ;
-  I64 a1 = (i < nt-1) ? (aStart/tSpace + i + 1) * tSpace : aEnd ;
-  return bCum[i] + ((x - a0) * (bCum[i+1] - bCum[i]) + (a1 - a0)/2) / (a1 - a0) ;
+  if (len + 2 > *size)
+    { if (*buf) newFree (*buf, *size, char) ;
+      *size = 2*(len + 2) ;
+      *buf = new (*size, char) ;
+    }
+  return *buf ;
+}
+
+#define FLANK 10	// minimum flank in A between the repeat and the ends of the realigned stretch
+
+// Returns the position in b, in the frame of b (i.e. reverse complemented if isRC), that the
+// alignment passes through at the start of the repeat [rStart,rEnd) in a if !isEnd, or at its end
+// if isEnd, which must be in [aStart,aEnd].  bCum[i] is the b position at the start of trace
+// interval i, bCum[nt] that at the end of the last, and xDiff[i] (if not 0) the number of
+// differences in interval i.
+// The copies in B are counted outwards from the mapped interval, so it should not reach outside
+// the B repeat, but it can lie inside it.  Indels in a repeat can be placed anywhere along it,
+// and when the flank resembles the repeat, partly outside it.  So the stretch is aligned twice,
+// with indels as far left (UPPERMOST for insertions, LOWERMOST for deletions) and as far right as
+// they go, and the innermost result is returned: for the start the later B position, after any
+// B insertions there, and for the end the earlier one, before any.
+static I64 exactMap (ExactMapper *em, I64 rStart, I64 rEnd, bool isEnd, I64 a, I64 aStart,
+		     I64 aEnd, I64 b, bool isRC, I64 *bCum, I64 *xDiff, I64 nt)
+{
+  I64 pos = isEnd ? rEnd : rStart ;
+  if (!isEnd && pos == aStart) return bCum[0] ;
+  if (isEnd && pos == aEnd) return bCum[nt] ;
+
+  // the stretch [a0,a1) to align runs between trace points i0 and i1, at least FLANK outside
+  // the repeat, or to the ends of the alignment; trace point i is at the start of interval i
+  int tSpace = em->tSpace ;
+  I64 i0 = (rStart - FLANK <= aStart) ? 0 : (rStart - FLANK)/tSpace - aStart/tSpace ;
+  I64 i1 = (rEnd + FLANK >= aEnd) ? nt : (rEnd + FLANK - 1)/tSpace - aStart/tSpace + 1 ;
+  I64 a0 = i0 ? (aStart/tSpace + i0) * tSpace : aStart ;
+  I64 a1 = (i1 < nt) ? (aStart/tSpace + i1) * tSpace : aEnd ;
+  I64 b0 = bCum[i0], b1 = bCum[i1] ;
+  I64 aLen = a1 - a0, bLen = b1 - b0 ;
+  // the maximum number of differences only sizes the work space; FastGA's own path through the
+  // trace points has sum(xDiff) of them, so the optimal alignment of the stretch has no more
+  I64 i, dMax = 0 ;
+  if (xDiff) { for (i = i0 ; i < i1 ; ++i) dMax += xDiff[i] ; dMax += 2 ; }
+  else dMax = aLen + bLen ;
+  if (dMax < aLen - bLen) dMax = aLen - bLen ;
+  if (dMax < bLen - aLen) dMax = bLen - aLen ;
+  if (bLen > 0xffff || dMax > 0xffff)
+    die ("stretch too long to realign: %lld in a, %lld in b, up to %lld differences",
+	 (long long)aLen, (long long)bLen, (long long)dMax) ;
+
+  char *aSeq = gdbCtgPiece (em->gdbA, a, a0, a1, false,
+			    pieceBuf (&em->aBuf, &em->aBufSize, aLen)) ;
+  char *bSeq = gdbCtgPiece (em->gdbB, b, b0, b1, isRC, // [b0,b1) is in the frame of b
+			    pieceBuf (&em->bBuf, &em->bBufSize, bLen)) ;
+
+  int mode, t = pos - a0, best = isEnd ? bLen : 0 ;
+  for (mode = LOWERMOST ; mode <= UPPERMOST ; mode += UPPERMOST - LOWERMOST)
+    { // one trace interval for the whole stretch, so the trace spacing passed is its length
+      U16 points[2] = { dMax, bLen } ;
+      Path path = { points, 2, 0, 0, 0, aLen, bLen } ; // trace, tlen, diffs, abpos, bbpos, aepos, bepos
+      Alignment align = { &path, 0, aSeq, bSeq, aLen, bLen } ;
+      Compute_Trace_PTS (&align, em->work, aLen, mode, 1, 0) ; // dlow > dhgh: no band
+      ++em->nAligned ;
+
+      // Follow the exact trace (see align.h): -p is a B insertion before A base p, +p a deletion
+      // of an A base before B base p, counting from 1; x and y are the positions reached in a and b.
+      int *trace = (int*) path.trace ;
+      int k, x = 0, y = 0 ;
+      for (k = 0 ; k < path.tlen ; ++k)
+	{ int p = trace[k] ;
+	  if (p < 0)		// insertion in B at x = -p-1, after a diagonal run to it
+	    { int xNext = -p - 1 ;
+	      if (t < xNext || (t == xNext && isEnd)) break ; // the end stops before insertions
+	      y += xNext - x + 1 ; x = xNext ;
+	    }
+	  else			// deletion of the A base at x = xNext, after a diagonal run to y = p-1
+	    { int xNext = x + (p - 1 - y) ;
+	      if (t <= xNext) break ;
+	      x = xNext + 1 ; y = p - 1 ;
+	    }
+	}
+      y += t - x ;
+      if (isEnd ? y < best : y > best) best = y ;
+    }
+  return b0 + best ;
+}
+
+// Counting copies: true if s[0..k) is a rotation of unit u
+static bool isRotation (char *s, char *u, int k)
+{
+  int r, j ;
+  for (r = 0 ; r < k ; ++r)
+    { for (j = 0 ; j < k ; ++j) if (s[j] != u[(j+r) % k]) break ;
+      if (j == k) return true ;
+    }
+  return false ;
+}
+
+// If bases [p,p+k) of contig ctg, in the frame given by isRC, are a rotation of unit u, returns
+// true and sets [*lo,*hi) to the maximal exact run of period k through them; else returns false.
+// The run is extended in a window around p that grows until the run ends inside it.
+static bool unitRun (ExactMapper *em, Gdb *gdb, int ctg, bool isRC, I64 p, char *u, int k,
+		     I64 *lo, I64 *hi)
+{
+  I64 len = gdb->ctgLen[ctg], w ;
+  if (p < 0 || p + k > len) return false ;
+  for (w = 64 ; ; w *= 4)
+    { I64 w0 = p > w ? p - w : 0, w1 = p + k + w < len ? p + k + w : len ;
+      char *s = gdbCtgPiece (gdb, ctg, w0, w1, isRC,
+			     pieceBuf (&em->runBuf, &em->runBufSize, w1 - w0)) ;
+      I64 l = p - w0, h = p + k - w0 ;
+      if (w == 64 && !isRotation (s + l, u, k)) return false ;
+      while (l > 0 && s[l-1] == s[l-1+k]) --l ;
+      while (h < w1 - w0 && s[h] == s[h-k]) ++h ;
+      if ((l > 0 || w0 == 0) && (h < w1 - w0 || w1 == len))
+	{ *lo = w0 + l ; *hi = w0 + h ; return true ; }
+    }
 }
 
 // where the ends of an aTan record map in B: [0] for start, [1] for end
@@ -103,21 +228,6 @@ static int alnIndexCompare (const void *x, const void *y)
   return ax->n < ay->n ? -1 : (ax->n > ay->n) ;
 }
 
-#define N_OFFSET_BINS 8
-static int offsetBin[N_OFFSET_BINS] = { 0, 2, 5, 10, 20, 50, 100, INT_MAX } ;
-
-static void reportOffsets (char *label, I64 *count)
-{
-  int i ;
-  fprintf (stderr, "  max(start,end) offsets for %s pairs:", label) ;
-  for (i = 0 ; i < N_OFFSET_BINS ; ++i)
-    if (count[i])
-      { if (offsetBin[i] == INT_MAX) fprintf (stderr, " >%d: %lld", offsetBin[i-1], count[i]) ;
-	else fprintf (stderr, " <=%d: %lld", offsetBin[i], count[i]) ;
-      }
-  fputc ('\n', stderr) ;
-}
-
 int main (int argc, char *argv[])
 {
   timeUpdate (0) ;
@@ -127,8 +237,8 @@ int main (int argc, char *argv[])
 
   static int k = 2 ;
   static double eMax = 0. ;
-  static int tolerance = 20 ;
   static bool isMatrix = false ;
+  static char *seqFileA = 0, *seqFileB = 0 ;
 
   while (argc > 3 && **argv == '-')
     { if (!strcmp (*argv, "-k") && argc > 1)
@@ -146,15 +256,9 @@ int main (int argc, char *argv[])
               exit (1) ;
             }
 	}
-      else if (!strcmp (*argv, "-t") && argc > 1)
-        { argc-- ; ++argv ;
-	  tolerance = atoi (*argv) ;
-	  if (tolerance < 0)
-            { fprintf (stderr, "t value %s must be >= 0\n", *argv) ;
-              exit (1) ;
-            }
-	}
       else if (!strcmp (*argv, "-m")) isMatrix = true ;
+      else if (!strcmp (*argv, "-sa") && argc > 1) { argc-- ; ++argv ; seqFileA = *argv ; }
+      else if (!strcmp (*argv, "-sb") && argc > 1) { argc-- ; ++argv ; seqFileB = *argv ; }
       else die ("unknown option: %s\n%s", *argv, usage) ;
       argc-- ; argv++ ;
     }
@@ -169,6 +273,7 @@ int main (int argc, char *argv[])
   if (!gdbA)  die ("failed to read scaffold info (Gdb) for %s", argv[0]) ;
   Array aTan = readTanLines (ofA, k, eMax) ;
   arraySort (aTan, tanLineCompareSeq) ; // FasTAN with several threads writes contigs out of order
+  gdbLoadSeq (gdbA, seqFileA, "-sa") ;	// before closing ofA, which holds the reference
   oneFileClose (ofA) ;
 
   OneFile   *ofB    = oneFileOpenRead (argv[1], schema, "aln", 1) ;
@@ -177,6 +282,7 @@ int main (int argc, char *argv[])
   if (!gdbB)  die ("failed to read scaffold info (Gdb) for %s", argv[1]) ;
   Array bTan = readTanLines (ofB, k, eMax) ;
   arraySort (bTan, tanLineCompareSeq) ;
+  gdbLoadSeq (gdbB, seqFileB, "-sb") ;
   oneFileClose (ofB) ;
   fprintf (stderr, "read %lld A and %lld B tandem repeats with unit %d and error <= %.3f\n",
 	   (long long)arrayMax(aTan), (long long)arrayMax(bTan), k, eMax) ;
@@ -196,7 +302,7 @@ int main (int argc, char *argv[])
   if (!gdbMatch (gdbB, gdbB2)) die ("scaffolds in %s and %s do not match", argv[1], argv[2]) ;
   gdbDestroy (gdbB2) ;
 
-  // Map the ends of the aTan records into B, crudely through the trace points.
+  // Map the ends of the aTan records into B, exactly, by aligning the trace interval each is in.
   // The two ends are mapped separately, because a length difference in the repeat can break
   // the alignment into two, so that no single alignment spans the repeat.
   // The alignments are visited in order of (a, aStart), so iLow, the lowest aTan record that can
@@ -207,6 +313,7 @@ int main (int argc, char *argv[])
   I64 maxLenA = maxTanLen (aTan) ;
   Array bCumArray = arrayCreate (1024, I64) ;
   I64 i, iLow = 0 ;
+  ExactMapper em = { gdbA, gdbB, tSpace, New_Work_Data(), 0, 0, 0, 0, 0, 0, 0 } ;
 
   // ofAB need not be sorted on (a, aStart), e.g. after ALNchain, so first index the alignments
   // and sort the index; oneGoto() is then only needed when the next alignment in the index is
@@ -235,13 +342,15 @@ int main (int argc, char *argv[])
       I64 a = oneInt(ofAB,0), aStart = oneInt(ofAB,1), aEnd = oneInt(ofAB,2) ;
       I64 b = oneInt(ofAB,3), bStart = oneInt(ofAB,4), bEnd = oneInt(ofAB,5) ;
       bool isRC = false ;
-      I64 nt = 0, *t = 0 ;
+      I64 nt = 0, *t = 0, nx = 0, *xDiff = 0 ;
       // t stays valid after reading later lines, because ONElib keeps a buffer per line type
       while (oneReadLine(ofAB) && ofAB->lineType != 'A')
 	if (ofAB->lineType == 'R') isRC = true ;
 	else if (ofAB->lineType == 'T') { nt = oneLen(ofAB) ; t = oneIntList(ofAB) ; }
+	else if (ofAB->lineType == 'X') { nx = oneLen(ofAB) ; xDiff = oneIntList(ofAB) ; }
       nextN = (ofAB->lineType == 'A') ? nAlnObj + 1 : 0 ;
 
+      if (nx != nt) xDiff = 0 ;	// no usable X line: exactMap() then allows the most differences
       if (nt != (aEnd-1)/tSpace - aStart/tSpace + 1)
 	die ("alignment %lld has %lld trace points for a %lld-%lld with spacing %d",
 	     (long long)nAlnObj, (long long)nt, (long long)aStart, (long long)aEnd, tSpace) ;
@@ -255,10 +364,10 @@ int main (int argc, char *argv[])
       I64 bLen = gdbB->ctgLen[b] ;
 
       while (iLow < nTan && (aTan0[iLow].seq < a ||
-			     (aTan0[iLow].seq == a && aTan0[iLow].start < aStart - maxLenA)))
+			     (aTan0[iLow].seq == a && aTan0[iLow].start + maxLenA < aStart)))
 	++iLow ;
       for (i = iLow ; i < nTan && aTan0[i].seq == a && aTan0[i].start < aEnd ; ++i)
-	{ TanLine *x = &aTan0[i] ;
+	{ TanLine *x = &aTan0[i] ; // = arrp(aTan,i,TanLine)
 	  TanMap  *m = &map[i] ;
 	  int j ;
 	  for (j = 0 ; j < 2 ; ++j)
@@ -266,7 +375,7 @@ int main (int argc, char *argv[])
 	      if (j ? (pos <= aStart || pos > aEnd) : (pos < aStart)) continue ;
 	      if (m->n[j]++ && (m->bCtg[j] != b || m->isRC[j] != isRC)) m->isConflict[j] = true ;
 	      if (m->n[j] > 1 && (j ? aEnd <= m->aFlank[j] : aStart >= m->aFlank[j])) continue ;
-	      I64 p = traceMap (pos, aStart, aEnd, tSpace, bCum, nt) ;
+	      I64 p = exactMap (&em, x->start, x->end, j == 1, a, aStart, aEnd, b, isRC, bCum, xDiff, nt) ;
 	      m->bCtg[j] = b ;
 	      m->bPos[j] = isRC ? bLen - p : p ;
 	      m->isRC[j] = isRC ;
@@ -278,14 +387,20 @@ int main (int argc, char *argv[])
   oneFileClose (ofAB) ;
   arrayDestroy (bCumArray) ;
   arrayDestroy (alnIndex) ;
-  fprintf (stderr, "read %lld alignments from %s, in order of (a, aStart) with %lld seeks\n",
-	   (long long)nAln, argv[2], (long long)nGoto) ;
-
-  // keep the aTan records whose ends each map consistently into B, converting them to B
-  // coordinates; under reverse complement the start of A maps to the end in B
-  I64 maxLenB = maxTanLen (bTan) ;
-  I64 nUnmapped = 0, nConflict = 0, nDiscordant = 0, nTooLong = 0 ;
-  I64 nSpanned = 0, nSplit = 0, nOverlap = 0, nInverted = 0 ;
+  fprintf (stderr, "read %lld alignments from %s, in order of (a, aStart) with %lld seeks,"
+	   " realigning %lld stretches to map repeat ends\n",
+	   (long long)nAln, argv[2], (long long)nGoto, (long long)em.nAligned) ;
+  // Count the copies of each A repeat's unit, in A and at the place it maps to in B.
+  // The unit u is the first k bases of the A repeat. In B it must be found as u or a rotation of
+  // it, so that B has the same repeat sequence as A, within k-1 bases of either end of the mapped
+  // interval, and the exact run of it there must cover the interval, to within k-1 at each end.  A and B are
+  // both counted as the maximal exact run of period k through the unit, in whole units, and kept
+  // if B has at least 2.  Under reverse complement B is read in the frame of the alignment, in
+  // which the A start maps to bPos[0] and so u reads the same.
+  I64 nUnmapped = 0, nConflict = 0, nDiscordant = 0, nInverted = 0 ;
+  I64 nSpanned = 0, nSplit = 0, nOverlap = 0 ;
+  I64 nFew = 0, nDiffSeq = 0, nInterrupted = 0, nNotFasTAN = 0 ;
+  char *uBuf = new (k+2, char) ;
   I64 n = 0 ;
   for (i = 0 ; i < nTan ; ++i)
     { TanLine *x = &aTan0[i] ;
@@ -293,75 +408,105 @@ int main (int argc, char *argv[])
       if (!m->n[0] || !m->n[1]) { ++nUnmapped ; continue ; }
       if (m->isConflict[0] || m->isConflict[1]) { ++nConflict ; continue ; }
       if (m->bCtg[0] != m->bCtg[1] || m->isRC[0] != m->isRC[1]) { ++nDiscordant ; continue ; }
-      I64 s = m->isRC[0] ? m->bPos[1] : m->bPos[0] ;
-      I64 e = m->isRC[0] ? m->bPos[0] : m->bPos[1] ;
-      if (s > e)	// possible when the ends map through overlapping alignments
-	{ I64 z = s ; s = e ; e = z ; ++nInverted ; }
-      if (e - s > maxLenB + 2*tolerance) { ++nTooLong ; continue ; }
+      int  b    = m->bCtg[0] ;
+      bool isRC = m->isRC[0] ;
+      I64  bLen = gdbB->ctgLen[b] ;
+      I64  bs   = isRC ? bLen - m->bPos[0] : m->bPos[0] ; // in the frame of b
+      I64  be   = isRC ? bLen - m->bPos[1] : m->bPos[1] ;
+      if (bs > be)	// possible when the ends map through overlapping alignments
+	{ I64 z = bs ; bs = be ; be = z ; ++nInverted ; }
+
+      char *u = gdbCtgPiece (gdbA, x->seq, x->start, x->start + k, false, uBuf) ;
+      I64 aLo, aHi, bLo = 0, bHi = 0, p ;
+      unitRun (&em, gdbA, x->seq, false, x->start, u, k, &aLo, &aHi) ; // u is its own rotation
+      int nA = (aHi - aLo) / k ;
+      if (nA != x->score) ++nNotFasTAN ;
+
+      // seeds: the first k positions from the start of [bs,be), then the last k from its end
+      bool isUnit = false, isCovered = false ;
+      int  iSeed ;
+      for (iSeed = 0 ; iSeed < 2*k && !isCovered ; ++iSeed)
+	{ p = (iSeed < k) ? bs + iSeed : be - k - (iSeed - k) ;
+	  if (p < bs || p + k > be) continue ;
+	  if (!unitRun (&em, gdbB, b, isRC, p, u, k, &bLo, &bHi)) continue ;
+	  isUnit = true ;
+	  if (bLo <= bs + (k-1) && bHi >= be - (k-1)) isCovered = true ;
+	}
+      if (!isCovered)
+	{ if (be - bs < k) ++nFew ; else if (!isUnit) ++nDiffSeq ; else ++nInterrupted ;
+	  continue ;
+	}
+      int nB = (bHi - bLo) / k ;
+      if (nB < 2) { ++nFew ; continue ; }
+
       if (m->aln[0] == m->aln[1]) ++nSpanned ; else ++nSplit ;
       if (m->n[0] > 1 || m->n[1] > 1) ++nOverlap ;
-      x->seq = m->bCtg[0] ; x->start = s ; x->end = e ;
+      x->seq   = b ;	// from here on x is the B run, in forward coordinates
+      x->start = isRC ? bLen - bHi : bLo ;
+      x->end   = isRC ? bLen - bLo : bHi ;
+      x->score = nA ;
+      x->count = nB ;
       aTan0[n++] = *x ;
     }
   arrayMax(aTan) = n ;
   newFree (map, nTan, TanMap) ;
-  fprintf (stderr, "mapped %lld A repeats into B: %lld by a spanning alignment, %lld split across two",
+  newFree (uBuf, k+2, char) ;
+  Free_Work_Data (em.work) ;
+  if (em.aBuf) newFree (em.aBuf, em.aBufSize, char) ;
+  if (em.bBuf) newFree (em.bBuf, em.bBufSize, char) ;
+  if (em.runBuf) newFree (em.runBuf, em.runBufSize, char) ;
+  fprintf (stderr, "counted %lld A repeats in B: %lld mapped by a spanning alignment, %lld split across two",
 	   (long long)n, (long long)nSpanned, (long long)nSplit) ;
   if (nOverlap) fprintf (stderr, ", %lld with an end in overlapping alignments", (long long)nOverlap) ;
   if (nInverted) fprintf (stderr, ", %lld with ends inverted", (long long)nInverted) ;
-  fprintf (stderr, "\n  not mapped %lld unaligned, %lld aligned to different places, %lld ends discordant,"
-	   " %lld longer than any B repeat\n", (long long)nUnmapped, (long long)nConflict,
-	   (long long)nDiscordant, (long long)nTooLong) ;
-  arraySort (aTan, tanLineCompareSeq) ;  // now we have a clean set of records in b space
+  fprintf (stderr, "\n  not mapped %lld unaligned, %lld aligned to different places, %lld ends discordant\n",
+	   (long long)nUnmapped, (long long)nConflict, (long long)nDiscordant) ;
+  fprintf (stderr, "  not counted %lld with fewer than 2 copies in B, %lld with a different sequence,"
+	   " %lld with the B run interrupted\n",
+	   (long long)nFew, (long long)nDiffSeq, (long long)nInterrupted) ;
+  if (nNotFasTAN)
+    fprintf (stderr, "  %lld A repeats with a different number of units from FasTAN's\n",
+	     (long long)nNotFasTAN) ;
 
-  // Match the mapped aTan records to bTan records that overlap them, within tolerance.
-  // First find the candidates, storing the unique one's index in x->count and counting in y->count
-  // how many aTan records chose each bTan record; then score the pairs that are one-to-one.
-  I64 nB = arrayMax(bTan) ;
+  // Check the B counts against the bTan records that overlap the B runs: a B run should match a
+  // bTan record when it is long enough for FasTAN to have found it.
+  arraySort (aTan, tanLineCompareSeq) ;
+  I64 nB = arrayMax(bTan), maxLenB = maxTanLen (bTan) ;
   TanLine *bTan0 = arrp(bTan,0,TanLine) ;
-  I64 nNoPartner = 0, nAmbiguous = 0, nShared = 0, nPaired = 0 ;
+  int minUnitsB = INT_MAX ;
+  for (i = 0 ; i < nB ; ++i) if (bTan0[i].score < minUnitsB) minUnitsB = bTan0[i].score ;
+  I64 nAgree = 0, nDisagree = 0, nSeveral = 0, nNone = 0, nNoneLong = 0 ;
   iLow = 0 ;
   for (i = 0 ; i < n ; ++i)
     { TanLine *x = &aTan0[i] ;
       while (iLow < nB && (bTan0[iLow].seq < x->seq ||
-			   (bTan0[iLow].seq == x->seq && bTan0[iLow].start < x->start - tolerance - maxLenB)))
+			   (bTan0[iLow].seq == x->seq && bTan0[iLow].start + maxLenB < x->start)))
 	++iLow ;
       I64 j, jMatch = -1, nCand = 0 ;
-      for (j = iLow ; j < nB && bTan0[j].seq == x->seq && bTan0[j].start < x->end + tolerance ; ++j)
-	if (bTan0[j].end > x->start - tolerance) { ++nCand ; jMatch = j ; }
-      if (nCand == 1) { x->count = jMatch ; ++bTan0[jMatch].count ; }
-      else { x->count = -1 ; if (nCand) ++nAmbiguous ; else ++nNoPartner ; }
+      for (j = iLow ; j < nB && bTan0[j].seq == x->seq && bTan0[j].start < x->end ; ++j)
+	if (bTan0[j].end > x->start) { ++nCand ; jMatch = j ; }
+      if (nCand > 1) ++nSeveral ;
+      else if (nCand == 1) { if (bTan0[jMatch].score == x->count) ++nAgree ; else ++nDisagree ; }
+      else { ++nNone ; if (x->count >= minUnitsB) ++nNoneLong ; }
     }
+  fprintf (stderr, "  B FasTAN records overlapping the B runs: %lld with the same units, %lld different,"
+	   " %lld several, %lld none (%lld of these runs have >= %d units, FasTAN's minimum in B)\n",
+	   (long long)nAgree, (long long)nDisagree, (long long)nSeveral, (long long)nNone,
+	   (long long)nNoneLong, minUnitsB) ;
 
   Array nHet = arrayCreate (256,int), nHom = arrayCreate (256,int) ;
   Array nAB = arrayCreate (256,Array) ;	// nAB[longer] is an Array of int indexed by shorter, in units
-  I64 offsetHom[N_OFFSET_BINS], offsetHet[N_OFFSET_BINS] ;
-  memset (offsetHom, 0, sizeof(offsetHom)) ; memset (offsetHet, 0, sizeof(offsetHet)) ;
   for (i = 0 ; i < n ; ++i)
     { TanLine *x = &aTan0[i] ;
-      if (x->count < 0) continue ;
-      TanLine *y = &bTan0[x->count] ;
-      if (y->count > 1) { ++nShared ; continue ; }
-      ++nPaired ;
-      I64 dStart = y->start - x->start, dEnd = y->end - x->end ;
-      if (dStart < 0) dStart = -dStart ;
-      if (dEnd < 0) dEnd = -dEnd ;
-      I64 d = dStart > dEnd ? dStart : dEnd ;
-      int bin = 0 ; while (d > offsetBin[bin]) ++bin ;
-      // bin by the longer, since FasTAN's minimum length truncates the shorter
-      int longer  = x->score > y->score ? x->score : y->score ;
-      int shorter = x->score > y->score ? y->score : x->score ;
-      if (longer == shorter) { ++array(nHom, longer, int) ; ++offsetHom[bin] ; }
-      else                   { ++array(nHet, longer, int) ; ++offsetHet[bin] ; }
+      // bin by the longer, since FasTAN's minimum length truncates which A repeats we see
+      int longer  = x->score > x->count ? x->score : x->count ;
+      int shorter = x->score > x->count ? x->count : x->score ;
+      if (longer == shorter) ++array(nHom, longer, int) ;
+      else                   ++array(nHet, longer, int) ;
       Array *row = arrayp(nAB, longer, Array) ;
       if (!*row) *row = arrayCreate (64, int) ;
       ++array(*row, shorter, int) ;
     }
-  fprintf (stderr, "paired %lld mapped A repeats with B repeats within %d bp; not paired %lld with no"
-	   " B partner, %lld with several, %lld sharing a B partner\n", (long long)nPaired, tolerance,
-	   (long long)nNoPartner, (long long)nAmbiguous, (long long)nShared) ;
-  reportOffsets ("hom", offsetHom) ;
-  reportOffsets ("het", offsetHet) ;
 
   // finally the table, indexed by the length of the longer repeat in units, or the matrix
   if (isMatrix)
