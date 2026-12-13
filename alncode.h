@@ -5,7 +5,7 @@
  * Description: IO for ONEcode .1aln files for Myers FASTGA package
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 31 19:09 2025 (rd109)
+ * Last edited: Dec 13 18:20 2026 (claude)
  * Created: Sat Feb 24 12:19:16 2024 (rd109)
  *-------------------------------------------------------------------
  */
@@ -18,13 +18,13 @@ OneSchema *make_Aln_Schema();
 // open the .1aln file for reading and read the header
 
 OneFile *open_Aln_Read (char *filename, int nThreads,
-			int64 *nOverlaps, int *tspace,
+			I64 *nOverlaps, int *tspace,
 			char **db1_name, char **db2_name, char **cpath) ;
 
 // next two routines read the records from the file
 
 void Read_Aln_Overlap(OneFile *of, Overlap *ovl);
-int  Read_Aln_Trace  (OneFile *of, uint8 *trace);
+int  Read_Aln_Trace  (OneFile *of, U8 *trace);
 void Skip_Aln_Trace  (OneFile *of);
 
 // and equivalents for writing
@@ -34,7 +34,7 @@ OneFile *open_Aln_Write (char *filename, int nThreads,
 			 char *db1_name, char *db2_name, char *cpath);
 
 void Write_Aln_Overlap(OneFile *of, Overlap *ovl);
-void Write_Aln_Trace  (OneFile *of, uint8 *trace, int tlen, int64 *trace64);
+void Write_Aln_Trace  (OneFile *of, U8 *trace, int tlen, I64 *trace64);
 
 /*
 

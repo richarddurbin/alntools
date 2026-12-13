@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 31 19:40 2025 (rd109)
+ * Last edited: Dec 13 18:21 2026 (claude)
  * Created: Fri Aug  9 22:41:44 2024 (rd109)
  *-------------------------------------------------------------------
  */
@@ -405,10 +405,10 @@ void insertionReport (OneFile *of, AlnSeq *as, AlnSeq *bs, Gdb *gdb1, Gdb *gdb2,
     { Insertion *ins = arrp(a,i,Insertion) ;
       char *aseq = dictName(gdb1->seqDict, gdb1->ctgSeq[ins->a]);
       char *bseq = dictName(gdb2->seqDict, gdb2->ctgSeq[ins->b]) ;
-      int64 a_begin = gdb1->ctgPos[ins->a] + ins->a_begin ;
-      int64 a_end = gdb1->ctgPos[ins->a] + ins->a_end ;
-      int64 b_begin = gdb2->ctgPos[ins->b] + ins->b_match_begin ;
-      int64 b_end = gdb2->ctgPos[ins->b] + ins->b_match_end ;
+      I64 a_begin = gdb1->ctgPos[ins->a] + ins->a_begin ;
+      I64 a_end = gdb1->ctgPos[ins->a] + ins->a_end ;
+      I64 b_begin = gdb2->ctgPos[ins->b] + ins->b_match_begin ;
+      I64 b_end = gdb2->ctgPos[ins->b] + ins->b_match_end ;
       oneInt(of,1) = a_begin ; oneInt(of,2) = a_end ;
       oneWriteLine (of, 'V', strlen(aseq), aseq) ;
       oneInt(of,1) = b_begin ; oneInt(of,2) = b_end ;

@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 11 13:43 2026 (rd109)
+ * Last edited: Dec 13 18:27 2026 (claude)
  * Created: Thu Oct 16 02:49:56 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -119,13 +119,7 @@ typedef struct {
   } ;
 } TanLine ;
 
-static int tanLineCompareSeq (const void *a, const void *b)
-{
-  TanLine *ta = (TanLine*)a, *tb = (TanLine*)b ;
-  if (ta->seq != tb->seq) return ta->seq - tb->seq ;
-  if (ta->start != tb->start) return ta->start - tb->start ;
-  return ta->end - tb->end ;
-}
+int tanLineCompareSeq (const void *a, const void *b) ; // in gdb.c: sort by seq, start, end
 
 /************ in gdb.c ************/
 

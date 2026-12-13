@@ -5,7 +5,7 @@
  * Description: IO for ONEcode .1aln files for Myers FASTGA package
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 31 19:33 2025 (rd109)
+ * Last edited: Dec 13 18:20 2026 (claude)
  * Created: Sat Feb 24 12:19:16 2024 (rd109)
  *-------------------------------------------------------------------
  */
@@ -65,8 +65,8 @@ int Read_Aln_Skeleton(OneFile *of, char *source, GDB *gdb)
   GDB_MASK      *msk;
   OneProvenance *prov;
   char          *hdr;
-  int64          nscaff, ncontig, nprov, nmasks;
-  int64          len, seqtot, hdrtot, maxctg, boff, spos, iscaps;
+  I64            nscaff, ncontig, nprov, nmasks;
+  I64            len, seqtot, hdrtot, maxctg, boff, spos, iscaps;
 
   oneStats(of,'S',&nscaff,NULL,&hdrtot);
   oneStats(of,'C',&ncontig,NULL,NULL);
@@ -140,7 +140,7 @@ int Read_Aln_Skeleton(OneFile *of, char *source, GDB *gdb)
         break;
       case 'M':
         { int    i;
-          int64 *list;
+          I64 *list;
 
           len  = oneInt(of,0);
           list = oneIntList(of);
@@ -209,7 +209,7 @@ void Skip_Aln_Skeletons(OneFile *of)
 }
 
 void Write_Aln_Skeleton(OneFile *of, GDB *gdb)
-{ int64      spos, len;
+{ I64        spos, len;
   char      *head;
   int        s, c;
 
@@ -234,7 +234,7 @@ void Write_Aln_Skeleton(OneFile *of, GDB *gdb)
           else
             len = 2*(gdb->contigs[c+1].moff - gdb->contigs[c].moff);
           if (len > 0)
-            oneWriteLine(of,'M',len,(int64 *) (gdb->masks + gdb->contigs[c].moff));
+            oneWriteLine(of,'M',len,(I64 *) (gdb->masks + gdb->contigs[c].moff));
         }
       if (gdb->scaffolds[s].slen > spos)
         { oneInt(of,0) = gdb->scaffolds[s].slen - spos;
@@ -248,7 +248,7 @@ void Write_Aln_Skeleton(OneFile *of, GDB *gdb)
   // Open the .1aln file for reading and read the header
 
 OneFile *open_Aln_Read (char *filename, int nThreads,
-			int64 *nOverlaps, int *tspace,
+			I64 *nOverlaps, int *tspace,
 			char **db1_name, char **db2_name, char **cpath)
 { OneSchema *schema;
   OneFile   *of;
@@ -357,8 +357,8 @@ void Read_Aln_Overlap(OneFile *of, Overlap *ovl)
     }
 }
 
-int Read_Aln_Trace(OneFile *of, uint8 *trace)
-{ int64 *trace64;
+int Read_Aln_Trace(OneFile *of, U8 *trace)
+{ I64 *trace64;
   int    tlen;
   int    j, x;
   
@@ -471,7 +471,7 @@ void Write_Aln_Overlap (OneFile *of, Overlap *ovl)
   oneWriteLine (of,'D',0,0);
 }
 
-void Write_Aln_Trace (OneFile *of, uint8 *trace, int tlen, int64 *trace64)
+void Write_Aln_Trace (OneFile *of, U8 *trace, int tlen, I64 *trace64)
 { int j, x;
 
   j = 0;

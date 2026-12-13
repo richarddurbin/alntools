@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 12 21:09 2026 (claude)
+ * Last edited: Dec 13 18:27 2026 (claude)
  * Created: Sun Oct 19 21:45:26 2025 (rd109)
  *-------------------------------------------------------------------
  */
@@ -389,6 +389,17 @@ Gdb *gdbMakeFromFile (char *seqFileName, FILE *report)
       reportGdb (gdb, report) ;
     }
   return gdb ;
+}
+
+/********************** TanLine utilities ******************************/
+
+int tanLineCompareSeq (const void *a, const void *b) // sort by seq, start, end
+{
+  TanLine *ta = (TanLine*)a, *tb = (TanLine*)b ;
+  if (ta->seq != tb->seq) return ta->seq < tb->seq ? -1 : 1 ;
+  if (ta->start != tb->start) return ta->start < tb->start ? -1 : 1 ; // I64 difference may not fit in int
+  if (ta->end != tb->end) return ta->end < tb->end ? -1 : 1 ;
+  return 0 ;
 }
 
 /********************** main function for gdbmask ******************************/
