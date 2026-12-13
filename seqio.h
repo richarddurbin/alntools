@@ -5,7 +5,7 @@
  * Description:
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 19 02:07 2024 (rd109)
+ * Last edited: Dec 13 19:17 2026 (claude)
  * * Dec 20 23:23 2022 (rd109): fully revised SeqPack and QualPack
  * Created: Sat Nov 10 08:51:49 2018 (rd109)
  *-------------------------------------------------------------------
@@ -126,6 +126,7 @@ extern int dna2textAmbigConv[] ;
 extern int dna2textAmbig2NConv[] ;
 extern int dna2indexConv[] ;
 extern int dna2index4Conv[] ;
+extern int dna2index5Conv[] ;
 extern int dna2binaryConv[] ;
 extern int dna2binaryAmbigConv[] ;
 static const char index2char[] = "acgtn" ;

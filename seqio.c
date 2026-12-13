@@ -5,7 +5,7 @@
  * Description: buffered package to read arbitrary sequence files - much faster than readseq
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 19 09:40 2026 (claude)
+ * Last edited: Dec 13 19:17 2026 (claude)
  * * Aug 25 19:05 2026 (rd109): Claude added gzreadU64()
  * * Dec 15 09:45 2022 (rd109): separated out 2bit packing/unpacking into SeqPack
  * Created: Fri Nov  9 00:21:21 2018 (rd109)
@@ -371,6 +371,12 @@ bool seqIOread (SeqIO *si)
     }
 
   ++si->nSeq ;
+  si->totSeqLen += si->seqLen ;
+  if (si->seqLen > si->maxSeqLen) si->maxSeqLen = si->seqLen ;
+  si->totIdLen += si->idLen ;
+  if (si->idLen > si->maxIdLen) si->maxIdLen = si->idLen ;
+  si->totDescLen += si->descLen ;
+  if (si->descLen > si->maxDescLen) si->maxDescLen = si->descLen ;
   return true ;
 }
 
@@ -631,11 +637,11 @@ SeqPack *seqPackCreate (char unpackA)
     {
     case 0:
       sp->unconv[0] = 0; sp->unconv[1] = 1; sp->unconv[2] = 2; sp->unconv[3] = 3;
-      sp->unconvC[0] = 3; sp->unconvC[1] = 2; sp->unconvC[2] = 1; sp->unconv[3] = 0;
+      sp->unconvC[0] = 3; sp->unconvC[1] = 2; sp->unconvC[2] = 1; sp->unconvC[3] = 0;
       break ;
     case 1:
       sp->unconv[0] = 1; sp->unconv[1] = 2; sp->unconv[2] = 4; sp->unconv[3] = 8;
-      sp->unconvC[0] = 8; sp->unconvC[1] = 4; sp->unconv[2] = 2; sp->unconv[3] = 1;
+      sp->unconvC[0] = 8; sp->unconvC[1] = 4; sp->unconvC[2] = 2; sp->unconvC[3] = 1;
       break ;
     case 'a': strcpy (sp->unconv, "acgt") ; strcpy (sp->unconvC, "tgca") ; break ;
     case 'A': strcpy (sp->unconv, "ACGT") ; strcpy (sp->unconvC, "TGCA") ; break ;
@@ -744,7 +750,8 @@ char* seqUnpackRevComp (SeqPack *sp, U8 *u, char *s, U64 i, U64 len)
 {
   if (!s) s = (*sp->unconv >= 'A') ? new(len+1,char) : new(len,char) ;
   if (*sp->unconvC >= 'A') s[len] = 0 ; // 0-terminate if alphabetical
-  char *s0 = s+len ;
+  char *s0 = s ;
+  s += len ; // fill backwards from the end
   u += (i >> 2) ; i = (i & 3) ; // first offset and go to byte (U8) boundary
   if (i)
     { U8 uu = *u >> 2*i ;
@@ -1007,6 +1014,17 @@ int dna2index4Conv[] = {    /* sends N,n to A - NB also 0,1,2,3 maintained */
   -2,  -2,  -2,  -2,   3,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
   -2,   0,  -2,   1,  -2,  -2,  -2,   2,  -2,  -2,  -2,  -2,  -2,  -2,   0,  -2,
   -2,  -2,  -2,  -2,   3,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
+} ;
+
+int dna2index5Conv[] = {    /* sends IUPAC ambiguity codes BDHKMNRSVWY to 4 - NB also 0..4 maintained */
+   0,   1,   2,   3,   4,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
+  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
+  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
+  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,  -2,
+  -2,   0,   4,   1,   4,  -2,  -2,   2,   4,  -2,  -2,   4,  -2,   4,   4,  -2,
+  -2,  -2,   4,   4,   3,  -2,   4,   4,  -2,   4,  -2,  -2,  -2,  -2,  -2,  -2,
+  -2,   0,   4,   1,   4,  -2,  -2,   2,   4,  -2,  -2,   4,  -2,   4,   4,  -2,
+  -2,  -2,   4,   4,   3,  -2,   4,   4,  -2,   4,  -2,  -2,  -2,  -2,  -2,  -2,
 } ;
 
 int dna2binaryConv[] = {

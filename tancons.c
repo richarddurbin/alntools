@@ -5,7 +5,7 @@
  * Description: make a consensus for at least one tandem array in a FasTAN .1ano file
  * Exported functions:
  * HISTORY:
- * Last edited: Oct 26 01:24 2026 (claude)
+ * Last edited: Dec 13 19:29 2026 (claude)
  * Created: Thu Aug 7 02:48:43 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -147,8 +147,8 @@ int main (int argc, char *argv[])
     die ("failed to find M line in .1ano file") ;
     
   SeqIO *sio ;
-  if (seqFile) sio = seqIOopenRead (seqFile, dna2indexConv, "r") ;
-  else sio = seqIOopenRead (gdb->seqFileName, dna2indexConv, "r") ;
+  if (seqFile) sio = seqIOopenRead (seqFile, dna2index5Conv, "r") ;
+  else sio = seqIOopenRead (gdb->seqFileName, dna2index5Conv, "r") ;
   if (!sio) die ("failed to open sequence file %s", seqFile) ;
   
   if (seqId) // find it and put the full entry into atl[0]
