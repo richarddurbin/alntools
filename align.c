@@ -5,9 +5,13 @@
  *-------------------------------------------------------------------
  * Description: near-exact copy of https://github.com/thegenemyers/FASTGA/align.c 261212
  *   with Gene's gene_core.h interface replaced by Richard's utils.h
- * Exported functions:
+ *   Names in the public interface (those in align.h) have been changed to Richard's standard:
+ *   no underscores, types starting with upper case and functions with lower case, e.g.
+ *   Work_Data -> WorkData, Compute_Trace_PTS -> computeTracePTS.  Private names in align.c
+ *   are as in Gene's original.
+ * Exported functions: see align.h
  * HISTORY:
- * Last edited: Dec 13 19:17 2026 (claude)
+ * Last edited: Dec 14 09:38 2026 (claude)
  * Created: Sat Dec 12 15:11:27 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -36,21 +40,21 @@
 #include "utils.h"  // RD was gene_core.h
 #include "align.h"
 
-#undef    DEBUG_PASSES     //  Show forward / backward extension termini for Local_Alignment
+#undef    DEBUG_PASSES     //  Show forward / backward extension termini for localAlignment
 #undef    DEBUG_POINTS     //  Show trace points
-#undef    DEBUG_WAVE       //  Show waves of Local_Alignment
-#undef     SHOW_MATCH_WAVE //  For waves of Local_Alignment also show # of matches
+#undef    DEBUG_WAVE       //  Show waves of localAlignment
+#undef     SHOW_MATCH_WAVE //  For waves of localAlignment also show # of matches
 #undef    SHOW_TRAIL       //  Show trace at the end of forward and reverse passes
 #undef    SHOW_TPS         //  Show trace points as they are encountered in a wave
 
 #undef  DEBUG_EXTEND       //  Show waves of Extend_Until_Overlap
 
-#undef  DEBUG_ALIGN        //  Show division points of Compute_Trace
-#undef  DEBUG_TRACE        //  Show trace additions for Compute_Trace
-#undef  DEBUG_SCRIPT       //  Show script additions for Compute_Trace
-#undef  DEBUG_AWAVE        //  Show F/R waves of Compute_Trace
+#undef  DEBUG_ALIGN        //  Show division points of computeTrace
+#undef  DEBUG_TRACE        //  Show trace additions for computeTrace
+#undef  DEBUG_SCRIPT       //  Show script additions for computeTrace
+#undef  DEBUG_AWAVE        //  Show F/R waves of computeTrace
 
-#undef  SHOW_TRACE         //  Show full trace for Print_Alignment
+#undef  SHOW_TRACE         //  Show full trace for printAlignment
 
 #undef  WAVE_STATS
 
@@ -61,7 +65,7 @@
 *                                                                                        *
 \****************************************************************************************/
 
-typedef struct            //  RD moved up from below so Free_Work_Data can size cells
+typedef struct            //  RD moved up from below so freeWorkData can size cells
   { int ptr;
     int diag;
     int diff;
@@ -81,7 +85,7 @@ typedef struct            //  Hidden from the user, working space for each threa
     void   *alnpts;
   } _Work_Data;
 
-Work_Data *New_Work_Data()
+WorkData *newWorkData()
 { _Work_Data *work;
   
   work = new (1, _Work_Data);
@@ -95,7 +99,7 @@ Work_Data *New_Work_Data()
   work->alnpts = NULL;
   work->celmax = 0;
   work->cells  = NULL;
-  return ((Work_Data *) work);
+  return ((WorkData *) work);
 }
 
 static void enlarge_vector(_Work_Data *work, int newmax)
@@ -138,7 +142,7 @@ static void enlarge_trace(_Work_Data *work, int newmax)
   work->trace  = vec;
 }
 
-void Free_Work_Data(Work_Data *ework)
+void freeWorkData(WorkData *ework)
 { _Work_Data *work = (_Work_Data *) ework;
   if (work->vector != NULL)
     newFree (work->vector, work->vecmax, char);
@@ -224,7 +228,7 @@ static void set_table(int bit, int prefix, int score, int max, Table_Bits *parms
 
 /* Create an alignment specification record including path tip tables & values */
 
-Align_Spec *New_Align_Spec(double ave_corr, int trace_space, float *freq, int reach)
+AlignSpec *newAlignSpec(double ave_corr, int trace_space, float *freq, int reach)
 { _Align_Spec *spec;
   Table_Bits   parms;
   double       match;
@@ -247,7 +251,7 @@ Align_Spec *New_Align_Spec(double ave_corr, int trace_space, float *freq, int re
     match = 1.-match;
   bias = (int) ((match+.025)*20.-1.);
   if (match < .2)
-    { warn ("New_Align_Spec: base bias worse than 80/20%% - capping at this ratio") ;
+    { warn ("newAlignSpec: base bias worse than 80/20%% - capping at this ratio") ;
       bias = 3; 
     }
 
@@ -263,31 +267,31 @@ Align_Spec *New_Align_Spec(double ave_corr, int trace_space, float *freq, int re
   spec->table = parms.table;
   spec->score = parms.score;
 
-  return ((Align_Spec *) spec);
+  return ((AlignSpec *) spec);
 }
 
-void Free_Align_Spec(Align_Spec *espec)
+void freeAlignSpec(AlignSpec *espec)
 { _Align_Spec *spec = (_Align_Spec *) espec;
   newFree (spec->score, (TRIM_MASK+1)*2, I16);
   newFree (spec, 1, _Align_Spec);
 }
 
-double Average_Correlation(Align_Spec *espec)
+double averageCorrelation(AlignSpec *espec)
 { return (((_Align_Spec *) espec)->ave_corr); }
 
-int Trace_Spacing(Align_Spec *espec)
+int traceSpacing(AlignSpec *espec)
 { return (((_Align_Spec *) espec)->trace_space); }
 
-float *Base_Frequencies(Align_Spec *espec)
+float *baseFrequencies(AlignSpec *espec)
 { return (((_Align_Spec *) espec)->freq); }
 
-int Overlap_If_Possible(Align_Spec *espec)
+int overlapIfPossible(AlignSpec *espec)
 { return (((_Align_Spec *) espec)->reach); }
 
 
 /****************************************************************************************\
 *                                                                                        *
-*  LOCAL ALIGNMENT FINDER: forward_/reverse_wave and Local_Alignment                     *
+*  LOCAL ALIGNMENT FINDER: forward_/reverse_wave and localAlignment                     *
 *                                                                                        *
 \****************************************************************************************/
 
@@ -1396,8 +1400,8 @@ static int reverse_wave(_Work_Data *work, _Align_Spec *spec, Alignment *align,
 // Find the longest local alignment between aseq* and bseq through anti-diagonal anti between
 // diagonals low and hgh.  See associated .h file for the precise definition of the interface.
 
-int Local_Alignment(Alignment *align, Work_Data *ework, Align_Spec *espec,
-                    int low, int hgh, int anti, int lbord, int hbord)
+int localAlignment(Alignment *align, WorkData *ework, AlignSpec *espec,
+                   int low, int hgh, int anti, int lbord, int hbord)
 { _Work_Data  *work = ( _Work_Data *) ework;
   _Align_Spec *spec = (_Align_Spec *) espec;
 
@@ -2549,8 +2553,8 @@ static int reverse_wrap(_Work_Data *work, _Align_Spec *spec, Alignment *align,
 // Find the longest local alignment between aseq* and bseq through anti-diagonal anti between
 // diagonals low and hgh.  See associated .h file for the precise definition of the interface.
 
-int Wrap_Around_Alignment(Alignment *align, Work_Data *ework, Align_Spec *espec,
-                          int low, int hgh, int anti, int lbord, int hbord)
+int wrapAroundAlignment(Alignment *align, WorkData *ework, AlignSpec *espec,
+                        int low, int hgh, int anti, int lbord, int hbord)
 { _Work_Data  *work = ( _Work_Data *) ework;
   _Align_Spec *spec = (_Align_Spec *) espec;
 
@@ -3711,8 +3715,8 @@ static int reverse_extend(_Work_Data *work, _Align_Spec *spec, Alignment *align,
    See associated .h file for the precise definition of the interface.
 */
 
-int Find_Extension(Alignment *align, Work_Data *ework, Align_Spec *espec,
-                   int diag, int anti, int lbord, int hbord, int prefix)
+int findExtension(Alignment *align, WorkData *ework, AlignSpec *espec,
+                  int diag, int anti, int lbord, int hbord, int prefix)
 { _Work_Data  *work = ( _Work_Data *) ework;
   _Align_Spec *spec = (_Align_Spec *) espec;
 
@@ -3804,13 +3808,13 @@ int Find_Extension(Alignment *align, Work_Data *ework, Align_Spec *espec,
 static I64 PtrSize   = sizeof(void *);
 static I64 OvlIOSize = sizeof(Overlap) - sizeof(void *);
 
-int Read_Overlap(FILE *input, Overlap *ovl)
+int readOverlap(FILE *input, Overlap *ovl)
 { if (fread( ((char *) ovl) + PtrSize, OvlIOSize, 1, input) != 1)
     return (1);
   return (0);
 }
 
-int Read_Trace(FILE *input, Overlap *ovl, int tbytes)
+int readTrace(FILE *input, Overlap *ovl, int tbytes)
 { if (tbytes > 0 && ovl->path.tlen > 0)
     { if (fread(ovl->path.trace, tbytes*ovl->path.tlen, 1, input) != 1)
         return (1);
@@ -3818,7 +3822,7 @@ int Read_Trace(FILE *input, Overlap *ovl, int tbytes)
   return (0);
 }
 
-int Write_Overlap(FILE *output, Overlap *ovl, int tbytes)
+int writeOverlap(FILE *output, Overlap *ovl, int tbytes)
 { if (fwrite( ((char *) ovl) + PtrSize, OvlIOSize, 1, output) != 1)
     return (1);
   if (ovl->path.trace != NULL)
@@ -3827,7 +3831,7 @@ int Write_Overlap(FILE *output, Overlap *ovl, int tbytes)
   return (0);
 }
 
-int Compress_TraceTo8(Overlap *ovl, int check)
+int compressTraceTo8(Overlap *ovl, int check)
 { U16 *t16 = (U16 *) ovl->path.trace;
   U8     *t8  = (U8     *) ovl->path.trace;
   int     j, x;
@@ -3835,7 +3839,7 @@ int Compress_TraceTo8(Overlap *ovl, int check)
   if (check)
     for (j = 0; j < ovl->path.tlen; j++)
       { x = t16[j];
-        if (x > 255) die ("Compress_TraceTo8: trace value %d at index %d > 255", x, j) ;
+        if (x > 255) die ("compressTraceTo8: trace value %d at index %d > 255", x, j) ;
         t8[j] = (U8) x;
       }
   else
@@ -3844,7 +3848,7 @@ int Compress_TraceTo8(Overlap *ovl, int check)
   return (0);
 }
 
-void Decompress_TraceTo16(Overlap *ovl)
+void decompressTraceTo16(Overlap *ovl)
 { U16 *t16 = (U16 *) ovl->path.trace;
   U8     *t8  = (U8     *) ovl->path.trace;
   int     j;
@@ -3853,7 +3857,7 @@ void Decompress_TraceTo16(Overlap *ovl)
     t16[j] = t8[j];
 }
 
-void Print_Overlap(FILE *output, Overlap *ovl, int tbytes, int indent)
+void printOverlap(FILE *output, Overlap *ovl, int tbytes, int indent)
 { int     i;
 
   fprintf(output,"%*s%d vs. ",indent,"",ovl->aread);
@@ -3894,13 +3898,13 @@ void Print_Overlap(FILE *output, Overlap *ovl, int tbytes, int indent)
     }
 }
 
-int Check_Trace_Points(Overlap *ovl, int tspace, int verbose, char *fname)
+int checkTracePoints(Overlap *ovl, int tspace, int verbose, char *fname)
 { int i, p, q; 
 
   if (tspace != 0)
     { if (((ovl->path.aepos-1)/tspace - ovl->path.abpos/tspace)*2 != ovl->path.tlen-2)
         { if (verbose) 
-            warn ("Check_Trace_Points: %d trace points, expected %d, reading %s", ovl->path.tlen/2,
+            warn ("checkTracePoints: %d trace points, expected %d, reading %s", ovl->path.tlen/2,
                   (ovl->path.aepos-1)/tspace - ovl->path.abpos/tspace + 1, fname) ;
           return (1);
         }         
@@ -3917,7 +3921,7 @@ int Check_Trace_Points(Overlap *ovl, int tspace, int verbose, char *fname)
         }
       if (p != ovl->path.bepos)
         { if (verbose)
-            warn ("Check_Trace_Points: trace point b sum %d != aligned interval end %d, reading %s",
+            warn ("checkTracePoints: trace point b sum %d != aligned interval end %d, reading %s",
                   p, ovl->path.bepos, fname) ;
           return (1); 
         }         
@@ -3933,7 +3937,7 @@ int Check_Trace_Points(Overlap *ovl, int tspace, int verbose, char *fname)
         }
       if (p != ovl->path.bepos || q != ovl->path.aepos)
         { if (verbose)
-            warn ("Check_Trace_Points: trace point sums (%d, %d) != aligned interval ends (%d, %d),"
+            warn ("checkTracePoints: trace point sums (%d, %d) != aligned interval ends (%d, %d),"
                   " reading %s", q, p, ovl->path.aepos, ovl->path.bepos, fname) ;
           return (1); 
         }         
@@ -3942,7 +3946,7 @@ int Check_Trace_Points(Overlap *ovl, int tspace, int verbose, char *fname)
 }
 
 
-void Flip_Alignment(Alignment *align, int full)
+void flipAlignment(Alignment *align, int full)
 { char *aseq  = align->aseq;
   char *bseq  = align->bseq;
   int   alen  = align->alen;
@@ -4017,7 +4021,7 @@ void Flip_Alignment(Alignment *align, int full)
    complementation/reversal in place.  Calling it a second time on a
    given fragment restores it to its original state.                */
 
-void Complement_Seq(char *aseq, int len)
+void complementSeq(char *aseq, int len)
 { char *s, *t;
   int   c;
 
@@ -4039,8 +4043,8 @@ void Complement_Seq(char *aseq, int len)
 static char ToL[8] = { 'a', 'c', 'g', 't', '.', '[', ']', '-' };
 static char ToU[8] = { 'A', 'C', 'G', 'T', '.', '[', ']', '-' };
 
-int Print_Alignment(FILE *file, Alignment *align, Work_Data *ework,
-                    int indent, int width, int border, int upper, int coord, int reverse)
+int printAlignment(FILE *file, Alignment *align, WorkData *ework,
+                   int indent, int width, int border, int upper, int coord, int reverse)
 { _Work_Data *work  = (_Work_Data *) ework;
   int        *trace = align->path->trace;
   int         tlen  = align->path->tlen;
@@ -4298,8 +4302,8 @@ int Print_Alignment(FILE *file, Alignment *align, Work_Data *ework,
   return (0);
 }
 
-int Print_Reference(FILE *file, Alignment *align, Work_Data *ework,
-                    int indent, int block, int border, int upper, int coord, int reverse)
+int printReference(FILE *file, Alignment *align, WorkData *ework,
+                   int indent, int block, int border, int upper, int coord, int reverse)
 { _Work_Data *work  = (_Work_Data *) ework;
   int        *trace = align->path->trace;
   int         tlen  = align->path->tlen;
@@ -4584,7 +4588,7 @@ static inline void repchar(FILE *file, int symbol, int rep)
     fputc(symbol,file);
 }
 
-void Alignment_Cartoon(FILE *file, Alignment *align, int indent, int coord)
+void alignmentCartoon(FILE *file, Alignment *align, int indent, int coord)
 { int   alen = align->alen;
   int   blen = align->blen;
   Path *path = align->path;
@@ -4680,8 +4684,8 @@ void Alignment_Cartoon(FILE *file, Alignment *align, int indent, int coord)
   fflush(file);
 }
 
-int Transmit_Alignment(void (*reciever)(char *), Alignment *align, Work_Data *ework,
-                             int width, int border, int upper, int coord, int reverse)
+int transmitAlignment(void (*reciever)(char *), Alignment *align, WorkData *ework,
+                      int width, int border, int upper, int coord, int reverse)
 { _Work_Data *work  = (_Work_Data *) ework;
   int        *trace = align->path->trace;
   int         tlen  = align->path->tlen;
@@ -5365,7 +5369,7 @@ static int dandc_nd(char *A, int M, char *B, int N, Trace_Waves *wave)
   return (D);
 }
 
-int Compute_Alignment(Alignment *align, Work_Data *ework, int task, int tspace)
+int computeAlignment(Alignment *align, WorkData *ework, int task, int tspace)
 { _Work_Data *work = (_Work_Data *) ework;
   Trace_Waves wave;
 
@@ -6101,8 +6105,8 @@ static int middle_np(char *A, int M, char *B, int N, Trace_Waves *wave,
 *                                                                                        *
 \****************************************************************************************/
 
-int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
-                      int mode, int dlow, int dhgh)
+int computeTracePTS(Alignment *align, WorkData *ework, int trace_spacing,
+                    int mode, int dlow, int dhgh)
 { _Work_Data *work = (_Work_Data *) ework;
   Trace_Waves wave;
 
@@ -6177,7 +6181,7 @@ int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
   de = path->aepos - path->bepos;
   if (dlow <= dhgh)
     { if (db < dlow || db > dhgh || de < dlow || de > dhgh)
-        die ("Compute_Trace_PTS: alignment end diagonals %d, %d not in band [%d, %d]",
+        die ("computeTracePTS: alignment end diagonals %d, %d not in band [%d, %d]",
              db, de, dlow, dhgh) ;
     }
   else
@@ -6185,7 +6189,7 @@ int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
       dhgh =  0x3fffffff;
       if (aseq == bseq)
         { if (db == 0 || de == 0 || (db > 0) != (de > 0))
-            die ("Compute_Trace_PTS: self comparison alignment crosses main diagonal,"
+            die ("computeTracePTS: self comparison alignment crosses main diagonal,"
                  " end diagonals %d, %d", db, de) ;
           else if (db < 0)
             dhgh = -1;
@@ -6206,7 +6210,7 @@ int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
       { ae = ae + trace_spacing;
         be = bb + points[i];
         if (ae > alen || be > blen)
-          die ("Compute_Trace_PTS: trace point (%d, %d) beyond sequence ends (%d, %d)"
+          die ("computeTracePTS: trace point (%d, %d) beyond sequence ends (%d, %d)"
                " - are trace points consistent with sequences?", ae, be, alen, blen) ;
         d = iter_np(aseq+ab,ae-ab,bseq+bb,be-bb,&wave,mode,dmax,dlow-db,dhgh-db);
         if (d < 0)
@@ -6219,7 +6223,7 @@ int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
     ae = path->aepos;
     be = path->bepos;
     if (ae > alen || be > blen)
-      die ("Compute_Trace_PTS: alignment end (%d, %d) beyond sequence ends (%d, %d)"
+      die ("computeTracePTS: alignment end (%d, %d) beyond sequence ends (%d, %d)"
            " - are trace points consistent with sequences?", ae, be, alen, blen) ;
     d = iter_np(aseq+ab,ae-ab,bseq+bb,be-bb,&wave,mode,dmax,dlow-db,dhgh-db);
     if (d < 0)
@@ -6234,8 +6238,8 @@ int Compute_Trace_PTS(Alignment *align, Work_Data *ework, int trace_spacing,
   return (0);
 }
 
-int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
-                      int mode, int dlow, int dhgh)
+int computeTraceMID(Alignment *align, WorkData *ework, int trace_spacing,
+                    int mode, int dlow, int dhgh)
 { _Work_Data *work = (_Work_Data *) ework;
   Trace_Waves wave;
 
@@ -6310,7 +6314,7 @@ int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
   de = path->aepos - path->bepos;
   if (dlow <= dhgh)
     { if (db < dlow || db > dhgh || de < dlow || de > dhgh)
-        die ("Compute_Trace_MID: alignment end diagonals %d, %d not in band [%d, %d]",
+        die ("computeTraceMID: alignment end diagonals %d, %d not in band [%d, %d]",
              db, de, dlow, dhgh) ;
     }
   else
@@ -6318,7 +6322,7 @@ int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
       dhgh =  0x3fffffff;
       if (aseq == bseq)
         { if (db == 0 || de == 0 || (db > 0) != (de > 0))
-            die ("Compute_Trace_MID: self comparison alignment crosses main diagonal,"
+            die ("computeTraceMID: self comparison alignment crosses main diagonal,"
                  " end diagonals %d, %d", db, de) ;
           else if (db < 0)
             dhgh = -1;
@@ -6341,7 +6345,7 @@ int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
       { ae = ae + trace_spacing;
         be = bb + points[i];
         if (ae > alen || be > blen)
-          die ("Compute_Trace_MID: trace point (%d, %d) beyond sequence ends (%d, %d)"
+          die ("computeTraceMID: trace point (%d, %d) beyond sequence ends (%d, %d)"
                " - are trace points consistent with sequences?", ae, be, alen, blen) ;
         if (middle_np(aseq+ab,ae-ab,bseq+bb,be-bb,&wave,mode,dmax,dlow-db,dhgh-db))
           return (1);
@@ -6363,7 +6367,7 @@ int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
     be = path->bepos;
 
     if (ae > alen || be > blen)
-      die ("Compute_Trace_MID: alignment end (%d, %d) beyond sequence ends (%d, %d)"
+      die ("computeTraceMID: alignment end (%d, %d) beyond sequence ends (%d, %d)"
            " - are trace points consistent with sequences?", ae, be, alen, blen) ;
     if (middle_np(aseq+ab,ae-ab,bseq+bb,be-bb,&wave,mode,dmax,dlow-db,dhgh-db))
       return (1);
@@ -6390,7 +6394,7 @@ int Compute_Trace_MID(Alignment *align, Work_Data *ework, int trace_spacing,
   return (0);
 }
 
-int Compute_Trace_IRR(Alignment *align, Work_Data *ework, int mode, int dlow, int dhgh)
+int computeTraceIRR(Alignment *align, WorkData *ework, int mode, int dlow, int dhgh)
 { _Work_Data *work = (_Work_Data *) ework;
   Trace_Waves wave;
 
@@ -6468,7 +6472,7 @@ int Compute_Trace_IRR(Alignment *align, Work_Data *ework, int mode, int dlow, in
   de = path->aepos - path->bepos;
   if (dlow <= dhgh)
     { if (db < dlow || db > dhgh || de < dlow || de > dhgh)
-        die ("Compute_Trace_IRR: alignment end diagonals %d, %d not in band [%d, %d]",
+        die ("computeTraceIRR: alignment end diagonals %d, %d not in band [%d, %d]",
              db, de, dlow, dhgh) ;
     }
   else
@@ -6476,7 +6480,7 @@ int Compute_Trace_IRR(Alignment *align, Work_Data *ework, int mode, int dlow, in
       dhgh =  0x3fffffff;
       if (aseq == bseq)
         { if (db == 0 || de == 0 || (db > 0) != (de > 0))
-            die ("Compute_Trace_IRR: self comparison alignment crosses main diagonal,"
+            die ("computeTraceIRR: self comparison alignment crosses main diagonal,"
                  " end diagonals %d, %d", db, de) ;
           else if (db < 0)
             dhgh = -1;
@@ -6495,7 +6499,7 @@ int Compute_Trace_IRR(Alignment *align, Work_Data *ework, int mode, int dlow, in
       { ae = ab + points[i];
         be = bb + points[i+1];
         if (ae > alen || be > blen)
-          die ("Compute_Trace_IRR: trace point (%d, %d) beyond sequence ends (%d, %d)"
+          die ("computeTraceIRR: trace point (%d, %d) beyond sequence ends (%d, %d)"
                " - are trace points consistent with sequences?", ae, be, alen, blen) ;
         d = iter_np(aseq+ab,ae-ab,bseq+bb,be-bb,&wave,mode,dmax,dlow-db,dhgh-db);
         if (d < 0)
@@ -6627,7 +6631,7 @@ void EndBoxStats()
 
 #endif
 
-int Gap_Improver(Alignment *aln, Work_Data *ework)
+int gapImprover(Alignment *aln, WorkData *ework)
 { _Work_Data *work = (_Work_Data *) ework;
   int        *F, *H, *G;
   int        *f, *h, *g;

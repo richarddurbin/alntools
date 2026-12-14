@@ -5,7 +5,7 @@
  * Description: find microsatellite heterozygosity from A-tan.1aln, B-tan.1aln and A-B.1aln
  * Exported functions:
  * HISTORY:
- * Last edited: Dec 13 22:56 2026 (claude)
+ * Last edited: Dec 14 09:38 2026 (claude)
  * Created: Fri Dec 11 12:31:40 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -80,7 +80,7 @@ static I64 maxTanLen (Array a)
 // B is reverse complemented if the alignment has the R flag.
 typedef struct {
   int        tSpace ;
-  Work_Data *work ;
+  WorkData *work ;
   char      *pBuf, *sBuf, *runBuf ;	// for gdbCtgPiece()
   I64        pBufSize, sBufSize, runBufSize ;
   I64        nAligned ;		// number of stretches aligned
@@ -151,7 +151,7 @@ static I64 exactMap (ExactMapper *em, Gdb *gdbP, int pCtg, bool isRCp, Gdb *gdbS
       U16 points[2] = { dMax, sLen } ;
       Path path = { points, 2, 0, 0, 0, pLen, sLen } ; // trace, tlen, diffs, abpos, bbpos, aepos, bepos
       Alignment align = { &path, 0, pSeq, sSeq, pLen, sLen } ;
-      Compute_Trace_PTS (&align, em->work, pLen, mode, 1, 0) ; // dlow > dhgh: no band
+      computeTracePTS (&align, em->work, pLen, mode, 1, 0) ; // dlow > dhgh: no band
       ++em->nAligned ;
 
       // Follow the exact trace (see align.h): -p is an insertion in the secondary before primary
@@ -629,7 +629,7 @@ int main (int argc, char *argv[])
   arraySort (indexB, alnIndexCompare) ;
 
   ExactMapper em ; memset (&em, 0, sizeof(em)) ;
-  em.tSpace = tSpace ; em.work = New_Work_Data () ;
+  em.tSpace = tSpace ; em.work = newWorkData () ;
 
   // The A pass maps the A repeats into B and counts them there.
   Pass passA ; memset (&passA, 0, sizeof(Pass)) ;
@@ -668,7 +668,7 @@ int main (int argc, char *argv[])
 
   oneFileClose (ofAB) ;
   arrayDestroy (indexA) ; arrayDestroy (indexB) ;
-  Free_Work_Data (em.work) ;
+  freeWorkData (em.work) ;
   if (em.pBuf) newFree (em.pBuf, em.pBufSize, char) ;
   if (em.sBuf) newFree (em.sBuf, em.sBufSize, char) ;
   if (em.runBuf) newFree (em.runBuf, em.runBufSize, char) ;
