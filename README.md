@@ -17,39 +17,55 @@ processed 636143 alignments total length 708296862 from mGorGor-tan.1aln length 
 
 ## tancons
 
-extracts consensus sequences for tandem repeat arrays found by [FasTAN](https://github.com/thegenemyers/FASTAN), from the `.1ano` file it writes.  The consensus of an array is built from the copies in the FasTAN parse that are exactly one unit apart.  It can find the consensus of every array with enough such copies, of the array of a given unit size with the most copies, or of one chosen array.  Example usage is (this uses a small file `mDDtail.fa` containing the last 15 sequences of a genome):
+extracts consensus sequences for tandem repeat arrays found by [FasTAN](https://github.com/thegenemyers/FASTAN), from the `.1ano` file it writes.  The consensus of an array is started from the copies in the FasTAN parse that are exactly one unit apart, and then aligned to all the copies in the parse to improve it.  It can find the consensus of every array with enough copies, of the array of a given unit size with the most exact-unit copies, or of one chosen array.  Example usage is (this uses a small file `mDDtail.fa` containing the last 15 sequences of a genome):
 
 ```
 > FAtoGDB mDDtail.fa
 > FasTAN -mp mDDtail
 > tancons -u 1579 mDDtail.1ano
-tandem repeat of unit 1579 with most exact copies (4) is NW_027193229.1:0-16000:0:16000
->cons1579#NW_027193229.1:0-16000:0-16000#4#88.0
-cgctttcttgtgacctggccgcaacaccgcaggatggcttcaggccctaatctggttccggcacggcacgctgagcctttggttatttcctcttcctggtgggaaatgag...
+tandem repeat of unit 1579 with most exact copies (4) is NW_027193229.1:0-16000:0-16000
+aligned the consensus to the copies of 1 arrays all together with computeTracePTS(), and of 0 arrays copy by copy with computeAlignment()
+0 arrays had no exact-unit copy, so started from the first copy
+1 consensus columns swapped in 1 arrays
+alignment round 1: 1 arrays aligned, the consensus of 1 changed
+alignment round 2: 1 arrays aligned, the consensus of 0 changed
+>cons1579#NW_027193229.1:0-16000:0-16000#10#98.2
+cgctttcttgtgacctggccgcaacaccgcaggatggcttcaggccctaatctggttccggcacggcatgctgagcctttggttaattcctcttcctggtgggaaatgag...
 > tancons -m 4 -o cons.fa mDDtail.1ano
 > grep '>' cons.fa
->cons167#NW_027193230.1:0-16000:0-16000#6#75.7
->cons1856#NW_027193232.1:0-15365:0-15365#6#99.8
->cons1580#NW_027193226.1:0-18000:0-18000#5#98.1
->cons1579#NW_027193229.1:0-16000:0-16000#4#88.0
->cons1580#NW_027193235.1:0-14000:3-14000#4#91.5
+>cons167#NW_027193230.1:0-16000:0-16000#94#97.1
+>cons164#NW_027193228.1:0-17000:0-5260#31#93.8
+>cons1580#NW_027193226.1:0-18000:0-18000#11#97.8
+>cons1579#NW_027193229.1:0-16000:0-16000#10#98.2
+>cons1579#NW_027193231.1:0-16000:0-16000#9#98.3
+>cons1580#NW_027193235.1:0-14000:3-14000#8#98.4
+>cons1574#NW_027193236.1:0-14000:0-14000#8#98.2
+>cons1579#NW_027193237.1:0-14000:0-14000#8#98.2
+>cons1856#NW_027193232.1:0-15365:0-15365#7#99.8
+>cons157#NW_027193228.1:0-17000:9932-10827#4#85.6
 > tancons
 Usage: tancons [options]* <file[.1ano]>
   Options:
     -o <file_name>          output fasta file [standard output]
     -u <n>                  report only the array of unit size n with the most exact-unit copies
     -c <seq>:<start>-<end>  report only the array in seq starting at start (and ending at end, if not 0)
-    -m <n>                  minimum number of exact-unit copies, if not -u or -c [1]
+    -m <n>                  minimum number of copies, if not -u or -c [1]
     -umin <n>               minimum unit size, if not -u or -c [10]
     -minlen <n>             minimum length of the whole array, if not -u or -c [0]
     -s <file_name>          sequence file, if not found from the .1ano header
+    -iter <n>               align the consensus to the copies up to n times, each from the
+                              consensus of the one before, stopping when it does not change [10]
+    -caThresh <n>           align copy by copy with computeAlignment(), not computeTracePTS(),
+                              if the unit or a copy is longer than n, at most 7000 [2000]
 ```
 
 (The consensus sequence in the first record is cut short here.)  The **FasTAN** command must have used options `-m` to make a `.1ano` file and `-p` to create `P` "parse" lines in the `.1ano` file.  Masking with `-m` requires a GDB, which you can make from a fasta file with `FAtoGDB` from the [FastGA package](https://github.com/thegenemyers/FASTGA), and the name given to **FasTAN** must have no suffixes, i.e. without `.fa` or `.fa.gz`.  You can also use `-a` to generate a `.1aln` file but this is not required by **tancons**.  The `.1ano` ending of the file name can be left off, or you can give the full path name.  When neither `-u` nor `-c` is given, only arrays with a unit size of at least `-umin` (default 10), and a length (end minus start, the whole array rather than the unit) of at least `-minlen` (default 0), are considered.
 
-There are three ways to choose the arrays to report.  By default **tancons** reports every array with a unit size of at least `-umin` (default 10) and at least `-m` copies (default 1) that are exactly one unit apart in the FasTAN parse; neither is used in the other two modes.  With `-u` it reports only the array of that unit size with the most exact-unit copies, and writes a line saying which one it found to stderr.  With `-c` it reports only the array in sequence `<seq>` that starts at coordinate `<start>`.  If `<end>` is also given and is not 0 then it must match the end of the array as well.  If the sequence name itself contains a `:` then escape it with a backslash, e.g. `-c 'scaffold\:1:100-200'`.  The sequence identifier and start coordinate are enough to identify an array, because the end coordinates in the `.1aln` and `.1ano` files generated by FasTAN do not match.
+There are three ways to choose the arrays to report.  By default **tancons** reports every array with a unit size of at least `-umin` (default 10) and at least `-m` copies (default 1) in the FasTAN parse; neither is used in the other two modes.  With `-u` it reports only the array of that unit size with the most copies that are exactly one unit apart in the parse, and writes a line saying which one it found to stderr.  With `-c` it reports only the array in sequence `<seq>` that starts at coordinate `<start>`.  If `<end>` is also given and is not 0 then it must match the end of the array as well.  If the sequence name itself contains a `:` then escape it with a backslash, e.g. `-c 'scaffold\:1:100-200'`.  `-c` and `-u` can not be given together.  The sequence identifier and start coordinate are enough to identify an array, because the end coordinates in the `.1aln` and `.1ano` files generated by FasTAN do not match.
 
-The output is a fasta file, written to standard output, so you can pipe it into a filename; alternatively use option `-o` to specify the output file name.  There is one record for each array, in order of decreasing number of copies.  The record name is `cons<unit>#<seq>:<start>-<end>#<count>#<match>`, giving the unit size, the sequence and coordinates of the array, the number of exact-unit copies used, and the average percent of the bases in those copies that agree with the consensus.  The program tries to find the sequence file name from the .1ano header, but if this fails you can specify the sequence file name on the command line using `-s`.
+The FasTAN parse divides the array into copies, each running from one parse position to the next; the partial copies before the first parse position and after the last are not used.  The starting consensus is the commonest base at each position of the copies that are exactly one unit long, stacked without gaps, or if there are none the first copy.  It is then aligned to every copy, whatever its length, and the new consensus is the commonest base at each of its positions in these alignments (Ns are ignored).  Columns are then swapped: a position of the consensus that many copies delete is dropped, and a new one added where many copies insert a base, the same number of each so that the consensus keeps the unit size given by FasTAN.  Keeping a column gains the number of copies with its commonest base less the number with no base there, and the same for a possible new column, of the first bases inserted at a site; while the best new column gains more than the worst one kept, they are swapped.  The alignment uses the routines from FastGA's `align.c`: copies of the consensus are aligned to the whole array by `computeTracePTS()`, with the parse positions as trace points one unit apart, so the copy boundaries stay at the parse positions.  If the unit or any copy is longer than `-caThresh` (default 2000, at most 7000, to keep the work space within bounds), each copy is aligned to the consensus on its own by `computeAlignment()` instead.  The alignment is repeated up to `-iter` times (default 10), each starting from the consensus of the one before, since copies align differently to a consensus whose columns have been swapped; an array stops when its consensus does not change, which for most is after two or three rounds.  The number of arrays aligned each way, of those started from their first copy, of columns swapped, and of arrays aligned and changed in each round, are written to stderr.  The tests behind these choices, on synthetic arrays, are in `TEST/tancons`.
+
+The output is a fasta file, written to standard output, so you can pipe it into a filename; alternatively use option `-o` to specify the output file name.  There is one record for each array, in order of decreasing number of copies.  The record name is `cons<unit>#<seq>:<start>-<end>#<count>#<match>`, giving the unit size, the sequence and coordinates of the array, the number of copies aligned, and the bases of those copies that agree with the consensus they are aligned to, as a percentage of the unit size times the number of copies.  The program tries to find the sequence file name from the .1ano header, but if this fails you can specify the sequence file name on the command line using `-s`.
 
 Options are:
 
@@ -58,10 +74,12 @@ Options are:
 | `-o <file>` | write the fasta output to this file (default standard output) |
 | `-u <n>` | report only the array of unit size `n` with the most exact-unit copies |
 | `-c <seq>:<start>-<end>` | report only the array in sequence `seq` starting at `start` (and ending at `end`, if given and not 0) |
-| `-m <n>` | minimum number of exact-unit copies for an array to be reported when neither `-u` nor `-c` is given (default 1) |
+| `-m <n>` | minimum number of copies for an array to be reported when neither `-u` nor `-c` is given (default 1) |
 | `-umin <n>` | minimum unit size for an array to be reported when neither `-u` nor `-c` is given (default 10) |
 | `-minlen <n>` | minimum length of the whole array for it to be reported when neither `-u` nor `-c` is given (default 0) |
 | `-s <file>` | the sequence file, if its name can not be found from the `.1ano` header |
+| `-iter <n>` | align the consensus to the copies up to `n` times, each starting from the consensus of the one before, and stopping for an array when its consensus does not change (default 10) |
+| `-caThresh <n>` | align copy by copy with `computeAlignment()`, rather than all together with `computeTracePTS()`, if the unit or a copy is longer than `n`; at most 7000 (default 2000) |
 
 ## satmatch
 
