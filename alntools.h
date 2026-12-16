@@ -76,6 +76,12 @@ static char schemaText[] =
   "D L 1 6 STRING              optional label for preceeding M\n"
   "D X 1 3 INT                 optional score for the preceeding M\n"
   "D P 1 8 INT_LIST            optional partitioning of the preceeding M\n"
+  ".\n"
+  "P 4 taco                    TACO MAP\n"
+  "O c 2 3 INT 3 INT           sequence: origLen tacoLen\n"
+  "D I 1 6 STRING              sequence identifier\n"
+  "G L                         sequence (c) groups lift entries (L)\n"
+  "O L 4 3 INT 3 INT 3 INT 3 INT  lift event: orig_start orig_end taco_pos unit_len\n"
 ;
 
 typedef struct {
