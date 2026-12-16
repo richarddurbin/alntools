@@ -28,7 +28,7 @@ ONElib.o: ONElib.h
 
 tanbed.o: alntools.h ONElib.h $(UTILS_HEADERS)
 
-tancons.o: alntools.h ONElib.h $(UTILS_HEADERS)
+tancons.o: alntools.h align.h ONElib.h $(UTILS_HEADERS)
 
 gdb.o: alntools.h ONElib.h seqio.h $(UTILS_HEADERS)
 
@@ -52,7 +52,7 @@ microhet.o: alntools.h align.h ONElib.h $(UTILS_HEADERS)
 tanbed: tanbed.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
-tancons: tancons.o gdb.o seqio.o ONElib.o $(UTILS_OBJS)
+tancons: tancons.o gdb.o seqio.o align.o ONElib.o $(UTILS_OBJS)
 	$(CC) $(CFLAGS) -o $@ $^ $(LIBS)
 
 gdbmask: gdb.c seqio.o ONElib.o $(UTILS_OBJS)
