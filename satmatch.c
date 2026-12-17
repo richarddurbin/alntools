@@ -13,7 +13,7 @@
  *   - satmatch(): main alignment routine
  *
  * HISTORY:
- * Last edited: Oct 27 15:50 2026 (claude)
+ * Last edited: Dec 17 21:56 2026 (claude)
  * Created: Tue Aug 11 08:32:53 2026 (rd109)
  *-------------------------------------------------------------------
  */
@@ -1081,7 +1081,7 @@ static int linkRepresentatives (Array aRepSeq, int nSeq, ScoreParams *sp, int mi
 		    from, to, rep[ka], arrp(aRepSeq,rep[ka],Seq)->len, rep[kb], arrp(aRepSeq,rep[kb],Seq)->len,
 		    p->score, satSchemeChar[p->level], minScore) ;
 	    for (int k = 1 ; k <= nCluster ; ++k) if (map[k] == from) map[k] = to ;
-	    isMerged[to] = true ;
+	    isMerged[to] = true ; isMerged[from] = false ; // from may have been merged into earlier, and is now empty
 	    ++nMerge ;
 	  }
       }
